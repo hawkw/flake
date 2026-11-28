@@ -44,9 +44,9 @@ with lib;
     let
       # BLERGH. Hopefully upstream nixpkgs will fix this eventually!
       fixedPkg = cfg.package.overrideAttrs (old: {
-        nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++
-          [ pkgs.cmake pkgs.rustPlatform.bindgenHook ];
-        buildInputs = (old.buildInputs or [ ]) ++ [ pkgs.zstd ];
+        nativeBuildInputs = with pkgs; (old.nativeBuildInputs or [ ]) ++
+          [ pkg-config rustPlatform.bindgenHook ];
+        buildInputs = with pkgs; (old.buildInputs or [ ]) ++ [ zstd aws-lc ];
       });
     in
     {
