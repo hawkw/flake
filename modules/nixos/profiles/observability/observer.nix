@@ -8,6 +8,46 @@ let
   cfg = config.profiles.observability;
 in
 {
+  options.profiles.observability.observer = {
+    enable = mkEnableOption "observability collector";
+    enableUnifi = mkEnableOption "Unifi poller";
+    rootDomain = mkOption {
+      type = types.str;
+      default = "elizas.website";
+      description = "The root domain for observability services.";
+    };
+    victoriametrics = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = "use VictoriaMetrics as the timeseries database (instead of Prometheus).";
+      };
+      port = mkOption {
+        type = types.int;
+        default = 8428;
+        description = "VictoriaMetrics TSDB port";
+      };
+    };
+
+    grafana = {
+      publicDashboards = mkOption {
+        type = with types; attrsOf str;
+        description = ''
+          A map of URL paths to Grafana public dashboard URLs. A redirect
+          for each path to the corresponding public dashboard URL will be
+          added to NGINX.'';
+        default = {
+          "eclss" = "5c87345de11549dca71df920f8de526d";
+          "eliza-ops" = "bc53c5457dbd4705bb0d56e67f57408c";
+        };
+      };
+
+      secretKeyFile = mkOption {
+        type = types.path;
+      };
+    };
+  };
+
   config = mkIf (cfg.enable && cfg.observer.enable) (
     let
       mdnsJson = "/etc/prometheus/mdns-sd.json";
