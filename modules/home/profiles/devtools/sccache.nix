@@ -41,18 +41,10 @@ with lib;
   };
 
   config = mkIf cfg.enable (
-    let
-      # BLERGH. Hopefully upstream nixpkgs will fix this eventually!
-      fixedPkg = cfg.package.overrideAttrs (old: {
-        nativeBuildInputs = with pkgs; (old.nativeBuildInputs or [ ]) ++
-          [ pkg-config rustPlatform.bindgenHook ];
-        buildInputs = with pkgs; (old.buildInputs or [ ]) ++ [ zstd aws-lc ];
-      });
-    in
     {
-      home.packages = [ fixedPkg ];
+      home.packages = [ cfg.package ];
       home.sessionVariables = mkMerge [
-        { RUSTC_WRAPPER = "${fixedPkg}/bin/sccache"; }
+        { RUSTC_WRAPPER = "${cfg.package}/bin/sccache"; }
         (mkIf (cfg.baseDirs != "") { SCCACHE_BASEDIRS = cfg.baseDirs; })
         (mkIf (cfg.cacheSize != null) { SCCACHE_CACHE_SIZE = cfg.cacheSize; })
         (mkIf (cfg.cacheDir != null) { SCCACHE_DIR = cfg.cacheDir; })
