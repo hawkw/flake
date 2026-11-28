@@ -40,15 +40,21 @@ with lib;
     };
   };
 
-  config = mkIf cfg.enable {
-    home.packages = [ cfg.package ];
-    home.sessionVariables = mkMerge [
-      { RUSTC_WRAPPER = "${cfg.package}/bin/sccache"; }
-      (mkIf (cfg.baseDirs != "") { SCCACHE_BASEDIRS = cfg.baseDirs; })
-      (mkIf (cfg.cacheSize != null) { SCCACHE_CACHE_SIZE = cfg.cacheSize; })
-      (mkIf (cfg.cacheDir != null) { SCCACHE_DIR = cfg.cacheDir; })
-    ];
-  };
-
-
+  config = mkIf cfg.enable (
+    let
+      # BLERGH. Hopefully upstream nixpkgs will fix this eventually!
+      fixedPkg = cfg.package.overrideAttrs (old: {
+        buildInputs = (old.buildInputs or [ ]) ++ [ pkgs.zstd ];
+      });
+    in
+    {
+      home.packages = [ fixedPkg ];
+      home.sessionVariables = mkMerge [
+        { RUSTC_WRAPPER = "${fixedPkg}/bin/sccache"; }
+        (mkIf (cfg.baseDirs != "") { SCCACHE_BASEDIRS = cfg.baseDirs; })
+        (mkIf (cfg.cacheSize != null) { SCCACHE_CACHE_SIZE = cfg.cacheSize; })
+        (mkIf (cfg.cacheDir != null) { SCCACHE_DIR = cfg.cacheDir; })
+      ];
+    }
+  );
 }
