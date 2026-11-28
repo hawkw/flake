@@ -1,13 +1,14 @@
-{ nixos-hardware, nixos-raspberrypi, ... }:
+{ nixos-raspberrypi, ... }:
 
 {
   system = "aarch64-linux";
 
+  specialArgs = { inherit nixos-raspberrypi; };
+
   modules = [
     ./configuration.nix
-    nixos-hardware.nixosModules.raspberry-pi-4
-    nixos-raspberrypi.nixosModules.base
-    nixos-raspberrypi.nixosModules.hardware
+    nixos-raspberrypi.nixosModules.raspberry-pi-3.base
+    nixos-raspberrypi.nixosModules.usb-gadget-ethernet
   ];
 
   home.modules = [ ./home.nix ];

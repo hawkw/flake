@@ -71,7 +71,12 @@ in
         builder {
           inherit system;
 
-          specialArgs = { inherit inputs self; } // specialArgs;
+          specialArgs = {
+            inherit inputs self;
+          } // specialArgs
+          # if the config wants extra specialArgs passed in, do that too (i.e.
+          # the Pi build really needs nixos-raspberrypi passed in here name)
+          // (conf.specialArgs or { });
 
           modules = [
             ({ ... }: {

@@ -7,10 +7,12 @@
     extra-substituters = [
       "https://nix-community.cachix.org"
       "https://cosmic.cachix.org/"
+      "https://nixos-raspberrypi.cachix.org"
     ];
     extra-trusted-public-keys = [
       "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
       "cosmic.cachix.org-1:Dya9IyXD4xdBehWjrkPv6rtxpmMdRel02smYzA85dPE="
+      "nixos-raspberrypi.cachix.org-1:4iMO9LXa8BqhU+Rpg6LQKiGa2lsNh/j2oiYLNOQ5sPI="
     ];
   };
 
@@ -89,10 +91,9 @@
       nixos-hardware.url = "github:nixos/nixos-hardware/master";
 
       nixos-raspberrypi = {
-        url = "github:hawkw/nixos-raspberrypi?ref=eliza/no-noXlibs";
+        url = "github:nvmd/nixos-raspberrypi";
         inputs = {
           nixpkgs.follows = "nixpkgs";
-          nixos-hardware.follows = "nixos-hardware";
         };
       };
 

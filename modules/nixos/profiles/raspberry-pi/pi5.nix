@@ -1,4 +1,4 @@
-{ config, pkgs, lib, ... }:
+{ config, lib, ... }:
 let
   cfg = config.profiles.raspberry-pi;
 in
@@ -9,7 +9,6 @@ with lib;
   };
 
   config = mkIf cfg.pi4.enable {
-    boot.kernelPackages = pkgs.linuxKernel.packages.linux_rpi5;
     warnings = "Pi 5 profile doesn't currently do much of anything!";
   };
 }

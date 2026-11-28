@@ -1,4 +1,4 @@
-{ config, pkgs, lib, ... }:
+{ config, lib, ... }:
 let
   cfg = config.profiles.raspberry-pi;
 in
@@ -9,7 +9,6 @@ with lib;
   };
 
   config = mkIf cfg.pi3.enable {
-    boot.kernelPackages = pkgs.linuxKernel.packages.linux_rpi3;
 
     # The last console argument in the list that linux can find at boot will
     # receive kernel logs.

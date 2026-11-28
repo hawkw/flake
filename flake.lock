@@ -70,6 +70,22 @@
         "type": "github"
       }
     },
+    "argononed": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1729566243,
+        "narHash": "sha256-DPNI0Dpk5aym3Baf5UbEe5GENDrSmmXVdriRSWE+rgk=",
+        "owner": "nvmd",
+        "repo": "argononed",
+        "rev": "16dbee54d49b66d5654d228d1061246b440ef7cf",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nvmd",
+        "repo": "argononed",
+        "type": "github"
+      }
+    },
     "claude-code": {
       "inputs": {
         "nixpkgs": [
@@ -346,6 +362,21 @@
         "type": "github"
       }
     },
+    "flake-compat_6": {
+      "locked": {
+        "lastModified": 1767039857,
+        "narHash": "sha256-vNpUSpF5Nuw8xvDLj2KCwwksIbjua2LZCqhV1LNRDns=",
+        "owner": "edolstra",
+        "repo": "flake-compat",
+        "rev": "5edf11c44bc78a0d334f6334cdaf7d60d732daab",
+        "type": "github"
+      },
+      "original": {
+        "owner": "edolstra",
+        "repo": "flake-compat",
+        "type": "github"
+      }
+    },
     "flake-parts": {
       "inputs": {
         "nixpkgs-lib": "nixpkgs-lib"
@@ -588,26 +619,51 @@
         "type": "github"
       }
     },
+    "nixos-images": {
+      "inputs": {
+        "nixos-stable": [
+          "nixos-raspberrypi",
+          "nixpkgs"
+        ],
+        "nixos-unstable": [
+          "nixos-raspberrypi",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1747747741,
+        "narHash": "sha256-LUOH27unNWbGTvZFitHonraNx0JF/55h30r9WxqrznM=",
+        "owner": "nvmd",
+        "repo": "nixos-images",
+        "rev": "cbbd6db325775096680b65e2a32fb6187c09bbb4",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nvmd",
+        "ref": "sdimage-installer",
+        "repo": "nixos-images",
+        "type": "github"
+      }
+    },
     "nixos-raspberrypi": {
       "inputs": {
-        "nixos-hardware": [
-          "nixos-hardware"
-        ],
+        "argononed": "argononed",
+        "flake-compat": "flake-compat_6",
+        "nixos-images": "nixos-images",
         "nixpkgs": [
           "nixpkgs"
         ]
       },
       "locked": {
-        "lastModified": 1735150293,
-        "narHash": "sha256-zMYE2eue/Y4UOcjuvJ7sBKWn9WLRbBvMse204cXO8P4=",
-        "owner": "hawkw",
+        "lastModified": 1795868415,
+        "narHash": "sha256-qG3JKlWn5cZXPZx5do+OgvtgmSV3+AYn3BlqTk4tjwM=",
+        "owner": "nvmd",
         "repo": "nixos-raspberrypi",
-        "rev": "8da689466933e807d259b92f6a480460461786d4",
+        "rev": "b3a01090ce97b2029ea2af8669fe36261ddaef51",
         "type": "github"
       },
       "original": {
-        "owner": "hawkw",
-        "ref": "eliza/no-noXlibs",
+        "owner": "nvmd",
         "repo": "nixos-raspberrypi",
         "type": "github"
       }
