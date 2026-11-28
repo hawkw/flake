@@ -44,6 +44,8 @@ with lib;
     let
       # BLERGH. Hopefully upstream nixpkgs will fix this eventually!
       fixedPkg = cfg.package.overrideAttrs (old: {
+        nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++
+          [ pkgs.cmake pkgs.rustPlatform.bindgenHook ];
         buildInputs = (old.buildInputs or [ ]) ++ [ pkgs.zstd ];
       });
     in
