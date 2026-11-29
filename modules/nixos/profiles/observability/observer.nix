@@ -13,7 +13,7 @@ let
   uptimeKumaPort = 3001;
   appleHealthPort = 6969;
   vmPort = cfg.observer.victoriametrics.port;
-  vmGrafanaDatasource = "victoriametrics-datasource";
+  vmGrafanaDatasource = "victoriametrics-metrics-datasource";
   # Grafana psotgres database settings
   grafanaPgDb = {
     name = "grafana";
@@ -277,6 +277,12 @@ in
       #### Grafana ####
       services.grafana = {
         enable = true;
+        # Install plugins from the Nix store, rather than by hand into Grafana's
+        # data directory. N.B. that this means Grafana loads plugins only from
+        # here, so any other plugin must be added here too.
+        declarativePlugins = mkIf cfg.observer.victoriametrics.enable [
+          pkgs.grafanaPlugins.victoriametrics-metrics-datasource
+        ];
         settings = {
           # auth.disable_login_form = true;
           "auth.anonymous".enable = true;
@@ -302,7 +308,10 @@ in
           };
 
           plugins = mkIf cfg.observer.victoriametrics.enable {
-            # see https://docs.victoriametrics.com/grafana-datasource/#why-victoriametrics-datasource-is-unsigned
+            # The packaged plugin ships a signature manifest, but Grafana
+            # rejects the signature if any packaged file differs from it, which
+            # can happen if the Nix build patches the backend binary. This
+            # keeps the plugin loading either way.
             allow_loading_unsigned_plugins = vmGrafanaDatasource;
           };
 
