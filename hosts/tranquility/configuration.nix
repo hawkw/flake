@@ -7,6 +7,9 @@ let
     services = "services";
     immich = "${services}/immich";
     immichThumbs = "${immich}/thumbs";
+    telemetry = "${services}/telemetry";
+    victoriametrics = "${telemetry}/victoriametrics";
+    loki = "${telemetry}/loki";
     users = "users";
     eliza = "${users}/eliza";
     backups = "backups";
@@ -485,6 +488,57 @@ with pkgs; with lib; {
         };
       };
 
+      # Container dataset for ephemeral telemetry data (i.e. timeseries, logs).
+      ${datasetNames.telemetry}.properties = {
+        mountpoint = "none";
+        # Don't chew up flash endurance by constantly writing logs.
+        specialSmallBlocks = 0;
+        exec = "off";
+        # If a writer crashes, it will lose the last transaction group, which
+        # just means the last five or ten seconds of metrics/log entries. Which
+        # I'm very happy to trade for less flash wear and faster writes.
+        #
+        # N.B. that for VictoriaMetrics, the size of the transacton group is
+        # controlled by `-inmemoryDataFlushInterval` (which defaults to 5s). So
+        # the amount of history you lose is "whatever that's set to", more or
+        # less.
+        sync = "disabled";
+        # While this data can't be regenerated, it's also not particularly
+        # *important*`. Again, I'd rather do fewer metadata writes.
+        redundant_metadata = "most";
+        quota = "2T";
+      };
+
+      # services/telemetry/victoriametrics
+      ${datasetNames.victoriametrics} =
+        let
+          cfg = config.services.victoriametrics;
+        in
+        lib.mkIf cfg.enable {
+          properties = {
+            # Note that nixpkgs configures VictoriaMetrics as a `DynamicUser`
+            # systemd service:
+            #  https://github.com/NixOS/nixpkgs/blob/6336cd4919cc93075605aabdfb66c8736600d780/nixos/modules/services/databases/victoriametrics.nix#L186
+            #
+            # This means that its `StateDirectory` will be a symlink into
+            # `/var/lib/private/victoriametrics`, rather than
+            # `/var/lib/victoriametrics`. Thus, we must mount the dataset at the
+            # target location, rather than at `/var/lib/victoriametrics`.
+            #
+            # TODO(eliza): it would be neat to have a little helper that takes
+            # the name of a systemd service and figures out where to mount a
+            # dataset for its `StateDirectory`...
+            mountpoint = "/var/lib/private/${cfg.stateDir}";
+          };
+        };
+
+      # services/telemetry/loki
+      ${datasetNames.loki} = lib.mkIf config.services.loki.enable {
+        properties = {
+          mountpoint = config.services.loki.dataDir;
+        };
+      };
+
       # Container for per-user encrypted datasets. This subtree is snapshotted
       # by zrepl (see `services.zrepl`).
       ${datasetNames.users}.properties = {
@@ -618,6 +672,9 @@ with pkgs; with lib; {
       # not snapshotted.
       filesystems = {
         "${moonpool}/${datasetNames.services}<" = true;
+        # Telemetry dataset is frequently written and intended to keep a rolling
+        # buffer, so not worth trying to retain.
+        "${moonpool}/${datasetNames.telemetry}<" = false;
         # Regenerable, and would only hold onto deleted images.
         "${moonpool}/${datasetNames.immichThumbs}" = false;
         "${moonpool}/${datasetNames.users}<" = true;
