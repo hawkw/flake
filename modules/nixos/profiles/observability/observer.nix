@@ -41,7 +41,10 @@ let
   # N.B. that in some cases, we must pass extra config to nginx (such as
   # enabling websockets). Currently, caddy does everything we want out of the
   # box, so there is no separate `caddyExtraConfig`...yet.
-  proxiedVhosts = mapAttrs (_: v: removeAttrs v [ "enable" ]) (filterAttrs (_: v: v.enable) {
+  #
+  # `accessLog` (default `true`) controls whether the proxy writes an access
+  # log line for each request to the vhost.
+  proxiedVhosts = mapAttrs (_: v: { accessLog = true; } // removeAttrs v [ "enable" ]) (filterAttrs (_: v: v.enable) {
     ${vhostDomain} = {
       enable = cfg.observer.dashy.enable;
       port = config.services.docker-dashy.port;
@@ -93,6 +96,11 @@ let
       # Alloy batches up to 1 MiB of log lines (before snappy compression) per
       # push, which can exceed nginx's default 1 MiB request body limit.
       nginxExtraConfig = "client_max_body_size 16m;";
+      # Every host pushes about once a second, so access logs would be a
+      # constant stream of writes. With nginx, which logs to the journal each
+      # push would also produce a log line that Alloy then pushes back to Loki
+      # needlessly.
+      accessLog = false;
     };
   });
 
@@ -786,7 +794,8 @@ in
             "/" = {
               proxyPass = "http://127.0.0.1:${toString v.port}/";
               proxyWebsockets = true;
-              extraConfig = v.nginxExtraConfig;
+              extraConfig = v.nginxExtraConfig
+                + optionalString (!v.accessLog) "\naccess_log off;\n";
             };
           };
         })
@@ -799,6 +808,8 @@ in
       services.caddy.virtualHosts = mapAttrs
         (_: v: {
           useACMEHost = vhostDomain;
+          # An empty `log` block disables the access log.
+          logFormat = mkIf (!v.accessLog) null;
           extraConfig = concatStrings
             (mapAttrsToList (path: target: "redir ${path} ${target} permanent\n") v.redirects)
           + "reverse_proxy 127.0.0.1:${toString v.port}\n";
@@ -857,7 +868,6 @@ in
     })
 
     (mkIf (cfg.observer.grafana.useSystemPostgres && config.services.postgresql.enable) {
-
       # If Grafana is configured to use the system postgres, make sure that a
       # database exists for it.
       services.postgresql = {

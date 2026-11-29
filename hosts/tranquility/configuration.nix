@@ -39,6 +39,17 @@ with pkgs; with lib; {
       enable = true;
       snmp.enable = true;
     };
+    observability.observer = {
+      enable = true;
+      victoriametrics = {
+        enable = true;
+        retentionPeriod = "31d";
+        # Fewer writes is probably good?
+        inMemoryDataFlushInterval = "60s";
+      };
+      grafana.useSystemPostgres = true;
+      enableUnifi = true;
+    };
     immich.enable = true;
     yubikey.ssh.enable = true;
     # Enable wake-on-LAN relaying, since this system should always be up on the
@@ -623,15 +634,20 @@ with pkgs; with lib; {
     };
   };
 
-  # immich-server has no dependency on its media location's mount, so it could
-  # start before moonpool is imported and unlocked, and write into the empty
-  # mountpoint on the root filesystem. (postgresql.service already has
-  # `RequiresMountsFor=` on its data directory.)
+  # Services which require moonpool datasets must declare dependencies on those
+  # datasets. Note that the default postgresql.service already has
+  # `RequiresMountsFor=` on its data directory, so we needn't add one here.
   systemd.services.immich-server = lib.mkIf config.services.immich.enable {
     requiresZfsMounts = [
       config.services.immich.mediaLocation
       "${config.services.immich.mediaLocation}/thumbs"
     ];
+  };
+  systemd.services.victoriametrics = lib.mkIf config.services.victoriametrics.enable {
+    requiresZfsMounts = [ "/var/lib/private/${config.services.victoriametrics.stateDir}" ];
+  };
+  systemd.services.loki = lib.mkIf config.services.loki.enable {
+    requiresZfsMounts = [ config.services.loki.dataDir ];
   };
 
   # PostgreSQL tuning for ZFS. These take effect only once something enables

@@ -26,12 +26,6 @@ with pkgs; with lib; {
     zfs.enable = true;
     observability = {
       enable = true;
-      observer = {
-        enable = true;
-        enableUnifi = true;
-        inherit rootDomain;
-        grafana.secretKeyFile = config.age.secrets.tereshkova-grafana-secret.path;
-      };
       # TODO(eliza): actually make snmp work
       snmp.enable = false;
     };
@@ -44,9 +38,6 @@ with pkgs; with lib; {
       enable = true;
       # Must match `profiles.nginx`'s ACME domain (`home.<rootDomain>`).
       domain = "home.${rootDomain}";
-      # The observability vhosts live directly under the root domain, outside
-      # the built-in `*.home.<rootDomain>` wildcard.
-      extraDomainNames = [ "*.${rootDomain}" ];
       dnsProvider = "cloudflare";
       credentialFiles.CF_DNS_API_TOKEN_FILE =
         config.age.secrets.cloudflare-dns-token.path;
