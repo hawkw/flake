@@ -8,10 +8,6 @@ with pkgs; with lib; {
 
   age.rekey.hostPubkey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAU1QZirkCNKWTt8hx+uxEI3VfxqmcqvRLT5W6/L7jRk";
 
-  age.secrets.tereshkova-grafana-secret = {
-    rekeyFile = ./secrets/grafana_secret.age;
-    owner = "grafana";
-  };
 
   # Cloudflare API token for ACME DNS-01 challenges (see `profiles.acme`).
   age.secrets.cloudflare-dns-token.rekeyFile = ../../secrets/cloudflare-dns-token.age;

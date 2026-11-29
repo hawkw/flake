@@ -254,10 +254,6 @@ in
             "eliza-ops" = "bc53c5457dbd4705bb0d56e67f57408c";
           };
         };
-
-        secretKeyFile = mkOption {
-          type = types.path;
-        };
       };
 
       appleHealthIngester = {
@@ -298,15 +294,24 @@ in
             http_addr = "127.0.0.1";
           };
 
-          security = {
-            admin_user = "admin";
-            # default, pls changeme
-            # TODO: put this in an agenix secret so it doesn't have to be changed post install..
-            admin_password = "admin";
-            # using the Grafana file provider:
-            # https://grafana.com/docs/grafana/latest/setup-grafana/configure-grafana/#file-provider
-            secret_key = "$__file{${toString cfg.observer.grafana.secretKeyFile}}";
-          };
+          security =
+            let
+              secrets = config.age.secrets;
+            in
+            {
+              admin_user = "admin";
+              # agenix secrets are read using the Grafana file provider:
+              # https://grafana.com/docs/grafana/latest/setup-grafana/configure-grafana/#file-provider
+
+              # N.B. that this sets the default admin password when grafana
+              # first runs. Changing it afterwards does not change the password.
+              # To change the admin password after the database has been
+              # initialized, use `grafana cli admin reset-admin-password`.
+              admin_password = "$__file{${secrets.grafana-default-admin-password.path}}";
+              # The key Grafana uses to encrypt secrets stored in its database
+              # (e.g. datasource credentials),.
+              secret_key = "$__file{${secrets.grafana-secret-key.path}}";
+            };
 
           plugins = mkIf cfg.observer.victoriametrics.enable {
             # The packaged plugin ships a signature manifest, but Grafana
@@ -538,9 +543,27 @@ in
         (mkIf cfg.snmp.enable [ "i haven't finished the SNMP config so this probly wont work" ])
       ];
 
-      age.secrets = mkIf cfg.observer.enableUnifi {
-        unpoller-copernicus.rekeyFile = ./unpoller-copernicus.age;
-      };
+      age.secrets = mkMerge [
+        {
+          # Grafana secrets are shared across all hosts, so moving it to a new
+          # system will just rekey the secrets to that host, so these needn't
+          # be changed
+          grafana-default-admin-password = {
+            generator.script = "passphrase";
+            owner = "grafana";
+          };
+          # WARNING: Do not regenerate this once Grafana has been set up. A new
+          # key makes Grafana unable to decrypt secrets already stored in its
+          # database.
+          grafana-secret-key = {
+            generator.script = "base64";
+            owner = "grafana";
+          };
+        }
+        (mkIf cfg.observer.enableUnifi {
+          unpoller-copernicus.rekeyFile = ./unpoller-copernicus.age;
+        })
+      ];
     }
 
     #### Prometheus mDNS service discovery ####
