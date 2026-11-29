@@ -84,54 +84,100 @@ let
     (mapAttrsToList mkScrapeConfig eclssHosts);
 in
 {
-  options.profiles.observability.observer = {
-    enable = mkEnableOption "observability collector";
-    enableUnifi = mkEnableOption "Unifi poller";
-    rootDomain = mkOption {
-      type = types.str;
-      default = "elizas.website";
-      description = "The root domain for observability services.";
-    };
+  options.profiles.observability.observer =
+    let
+      vmDuration = types.strMatching ''[0-9]+[smhdw]?'';
+    in
+    {
+      enable = mkEnableOption "observability collector";
+      enableUnifi = mkEnableOption "Unifi poller";
+      rootDomain = mkOption {
+        type = types.str;
+        default = "elizas.website";
+        description = "The root domain for observability services.";
+      };
 
-    victoriametrics = {
-      enable = mkOption {
-        type = types.bool;
-        default = true;
-        description = ''
-          use VictoriaMetrics as the timeseries database (instead of Prometheus).
-        '';
-      };
-      port = mkOption {
-        type = types.int;
-        default = 8428;
-        description = "VictoriaMetrics TSDB port";
-      };
-    };
+      victoriametrics = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = ''
+            use VictoriaMetrics as the timeseries database (instead of Prometheus).
+          '';
+        };
+        port = mkOption {
+          type = types.int;
+          default = 8428;
+          description = "VictoriaMetrics TSDB port";
+        };
 
-    grafana = {
-      useSystemPostgres = mkOption {
-        type = types.bool;
-        default = config.services.postgres.enable;
-        description = "use the system PostgreSQL database for Grafana.";
+        # TODO(eliza): contribute this to the upstream nixos module
+        retentionPeriod = mkOption {
+          type = types.nullOr vmDuration;
+          default = null;
+          example = "15d";
+          description = ''
+            How long to retain samples in storage.
+            The minimum retentionPeriod is 24h or 1d. See also -retentionFilter
+            The following optional suffixes are supported: s (second), h (hour),
+            d (day), w (week), y (year).
+            If a suffix isn't set, then the duration is counted in months
+            (default 1).
+
+            See [the VictoriaMetrics documentation][1] for more information.
+            [1]: https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#retention
+          '';
+        };
+
+        inMemoryDataFlushInterval = mkOption {
+          type = types.nullOr vmDuration;
+          default = null;
+          example = "15s";
+          description = ''
+            Configures the flush interval for in-memory data.
+
+            The interval for guaranteed saving of in-memory data to disk.
+            The saved data survives unclean shutdowns such as OOM crash,
+            hardware reset, SIGKILL, etc. Bigger intervals may help increase the
+            lifetime of flash storage with limited write cycles (e.g. Raspberry
+            Pi). Smaller intervals increase disk IO load.
+            Minimum supported value is 1s (default 5s).
+
+            If this is `null`, no `-inmemoryDataFlushInterval` setting is passed
+            to VictoriaMetrics, so the default value is used.
+
+            See [the VictoriaMetrics documentation][1] for more information.
+            [1]: https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#storage
+          '';
+        };
+
+
       };
-      publicDashboards = mkOption {
-        type = with types; attrsOf str;
-        description = ''
-          A map of URL paths to Grafana public dashboard URLs. A redirect
-          for each path to the corresponding public dashboard URL will be
-          added to NGINX.'';
-        default = { };
-        example = {
-          "eclss" = "5c87345de11549dca71df920f8de526d";
-          "eliza-ops" = "bc53c5457dbd4705bb0d56e67f57408c";
+
+      grafana = {
+        useSystemPostgres = mkOption {
+          type = types.bool;
+          default = config.services.postgres.enable;
+          description = "use the system PostgreSQL database for Grafana.";
+        };
+        publicDashboards = mkOption {
+          type = with types; attrsOf str;
+          description = ''
+            A map of URL paths to Grafana public dashboard URLs. A redirect
+            for each path to the corresponding public dashboard URL will be
+            added to NGINX.'';
+          default = { };
+          example = {
+            "eclss" = "5c87345de11549dca71df920f8de526d";
+            "eliza-ops" = "bc53c5457dbd4705bb0d56e67f57408c";
+          };
+        };
+
+        secretKeyFile = mkOption {
+          type = types.path;
         };
       };
-
-      secretKeyFile = mkOption {
-        type = types.path;
-      };
     };
-  };
 
   config = mkIf enabled (mkMerge [
     {
@@ -411,15 +457,25 @@ in
             scrapeConfigFile = (pkgs.formats.yaml { }).generate "prom-scrape-config.yml" {
               scrape_configs = config.services.prometheus.scrapeConfigs;
             };
+            cfg = cfg.observer.victoriametrics;
           in
-          [
-            # required for victoriametrics to parse the config
-            "-promscrape.config.strictParse=false"
-            "-promscrape.config=${scrapeConfigFile}"
-            # rename influxdb metrics names to not be malformed in
-            # prometheus
-            # e.g. change `/` to `_`, etc
-            "-usePromCompatibleNaming=true"
+          mkMerge [
+            [
+              # required for victoriametrics to parse the config
+              "-promscrape.config.strictParse=false"
+              "-promscrape.config=${scrapeConfigFile}"
+              # rename influxdb metrics names to not be malformed in
+              # prometheus
+              # e.g. change `/` to `_`, etc
+              "-usePromCompatibleNaming=true"
+              # Per the VictoriaMetrics docs, there can sometimes be data read
+              # corruption on ZFS when using the `mincore()` syscall:
+              # https://docs.victoriametrics.com/victoriametrics/troubleshooting/#filesystem-read-corruption-on-zfs
+              "-fs.disableMincore"
+            ]
+            (mkIf cfg.inMemoryDataFlushInterval [
+              "-inmemoryDataFlushInterval=${cfg.inMemoryDataFlushInterval}"
+            ])
           ];
       };
 
