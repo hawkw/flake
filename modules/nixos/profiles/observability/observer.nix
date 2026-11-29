@@ -20,6 +20,7 @@ let
     user = "grafana";
   };
 
+
   # The domain of the certificate requested by the ACME profile. This should
   # include a `*.<domain>` wildcard subject alternate name, and therefore, each
   # observability service can be served as a subdomain one label below it (e.g.

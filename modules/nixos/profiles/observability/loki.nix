@@ -80,6 +80,16 @@ in
       '';
     };
 
+    retentionPeriod = mkOption {
+      type = strMatching "[1-9][0-9]*[dwy]";
+      default = "31d";
+      example = "14d";
+      description = ''
+        How long the compactor should retain log entries before deleting them,
+        in days (`d`), weeks (`w`), or years (`y`).
+      '';
+    };
+
     alloyPort = mkOption {
       type = int;
       default = 28183;
@@ -191,19 +201,21 @@ in
               };
             };
 
-            # limits_config = {
-            #   reject_old_samples = true;
-            #   reject_old_samples_max_age = "168h";
-            # };
+            # Delete log entries older than `retentionPeriod`. Retention is
+            # applied by the compactor, which marks expired chunks for deletion
+            # and removes them after `retention_delete_delay`.
+            compactor = {
+              working_directory = "${dataDir}/compactor";
+              retention_enabled = true;
+              # Required when retention is enabled, to store delete requests.
+              delete_request_store = "filesystem";
+            };
+            limits_config.retention_period = cfg.loki.retentionPeriod;
 
             # chunk_store_config = {
             #   max_look_back_period = "0s";
             # };
 
-            # table_manager = {
-            #   retention_deletes_enabled = false;
-            #   retention_period = "0s" ;
-            # };
           };
         };
       }
