@@ -26,8 +26,6 @@ with pkgs; with lib; {
     zfs.enable = true;
     observability = {
       enable = true;
-      # TODO(eliza): actually make snmp work
-      snmp.enable = false;
     };
     nginx = {
       enable = true;

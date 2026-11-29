@@ -37,7 +37,8 @@ with pkgs; with lib; {
     };
     observability = {
       enable = true;
-      snmp.enable = true;
+      # TODO(eliza): actually make snmp work
+      snmp.enable = false;
     };
     observability.observer = {
       enable = true;
