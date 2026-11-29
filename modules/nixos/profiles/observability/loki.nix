@@ -60,7 +60,24 @@ in
     port = mkOption {
       type = int;
       default = 3100;
-      description = "The port to run the Loki service on.";
+      description = ''
+        The port to run the Loki service on. Loki listens only on localhost;
+        other hosts push to it through the reverse proxy at `domain`.
+      '';
+    };
+
+    domain = mkOption {
+      type = str;
+      default = "loki.home.elizas.website";
+      description = ''
+        The DNS name of the Loki vhost on the observer, which every host's
+        Alloy pushes logs to over HTTPS. The observer serves this vhost using
+        its `profiles.acme` certificate, which must cover this name.
+
+        This name should resolve to whichever host is the observer (e.g. as a
+        CNAME to that host's name), so that moving the observer requires only
+        a DNS change, rather than rebuilding every host.
+      '';
     };
 
     alloyPort = mkOption {
@@ -82,7 +99,7 @@ in
       };
 
       environment.etc."alloy/config.alloy".text = mkDefault
-        (mkAlloyConfig "http://tereshkova.sys.home.elizas.website:${toString cfg.loki.port}/loki/api/v1/push");
+        (mkAlloyConfig "https://${cfg.loki.domain}/loki/api/v1/push");
     })
 
     #### OBSERVER: Loki server ####
@@ -90,7 +107,6 @@ in
       let dataDir = config.services.loki.dataDir;
       in {
 
-        networking.firewall.allowedTCPPorts = [ cfg.loki.port ];
 
         services.grafana.provision.datasources.settings.datasources = [
           {
@@ -102,7 +118,8 @@ in
         ];
 
         # On the observer node, point Alloy at the local Loki instance
-        # instead of the default remote URL.
+        # instead of the default remote URL. This way, the observer's own logs
+        # (including the reverse proxy's) don't depend on DNS or on the proxy.
         environment.etc."alloy/config.alloy".text = mkForce
           (mkAlloyConfig "http://localhost:${toString cfg.loki.port}/loki/api/v1/push");
 
@@ -113,11 +130,20 @@ in
           configuration = {
             # TODO(eliza): auth?
             auth_enabled = false;
-            server.http_listen_port = cfg.loki.port;
+            server = {
+              http_listen_address = "127.0.0.1";
+              http_listen_port = cfg.loki.port;
+              # Loki's gRPC server (port 9095 by default) is only used
+              # between Loki's own components in this single-instance setup.
+              grpc_listen_address = "127.0.0.1";
+            };
 
             common = {
               ring = {
-                instance_addr = "0.0.0.0";
+                # The address this instance advertises to the (in-memory) ring,
+                # which Loki's components use to reach each other over gRPC.
+                # Must be reachable on `grpc_listen_address`.
+                instance_addr = "127.0.0.1";
                 kvstore.store = "inmemory";
               };
               replication_factor = 1;

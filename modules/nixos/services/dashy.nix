@@ -36,7 +36,9 @@ in
     virtualisation.oci-containers.containers = {
       dashy = {
         image = "lissy93/dashy:${cfg.imageTag}";
-        extraOptions = [ "-p" "${toString cfg.port}:80" ];
+        # Publish only on loopback, because Docker's published ports bypass the
+        # host firewall
+        extraOptions = [ "-p" "127.0.0.1:${toString cfg.port}:80" ];
         environment = {
           TZ = "${config.time.timeZone}";
         };

@@ -9,11 +9,8 @@ let
   enabled = cfg.enable && cfg.observer.enable;
   mdnsJson = "/etc/prometheus/mdns-sd.json";
   grafanaPort = config.services.grafana.settings.server.http_port;
-  grafanaDomain = config.services.grafana.settings.server.domain;
-  promDomain = "prometheus.${cfg.observer.rootDomain}";
   promPort = config.services.prometheus.port;
   uptimeKumaPort = 3001;
-  uptimeKumaDomain = "uptime.${cfg.observer.rootDomain}";
   appleHealthPort = 6969;
   vmPort = cfg.observer.victoriametrics.port;
   vmGrafanaDatasource = "victoriametrics-datasource";
@@ -22,6 +19,81 @@ let
     name = "grafana";
     user = "grafana";
   };
+
+  # The domain of the certificate requested by the ACME profile. This should
+  # include a `*.<domain>` wildcard subject alternate name, and therefore, each
+  # observability service can be served as a subdomain one label below it (e.g.
+  # `grafana.<domain>`).
+  vhostDomain = config.profiles.acme.domain;
+  # Service domains
+  vmDomain = "victoriametrics.${vhostDomain}";
+  grafanaDomain = config.services.grafana.settings.server.domain;
+  promDomain = "prometheus.${vhostDomain}";
+  uptimeKumaDomain = "uptime.${vhostDomain}";
+
+  # Services on the observer host to expose through the reverse proxy (either
+  # caddy or gninx, depending on which is enabled). Each virtual host will proxy
+  # to `127.0.0.1:<port>`, and permanently redirects each path in `redirects` to
+  # the corresponding path on the same vhost. The set of vhosts to generate
+  # depends on which observability services are enabled on this system.
+  #
+  # N.B. that in some cases, we must pass extra config to nginx (such as
+  # enabling websockets). Currently, caddy does everything we want out of the
+  # box, so there is no separate `caddyExtraConfig`...yet.
+  proxiedVhosts = mapAttrs (_: v: removeAttrs v [ "enable" ]) (filterAttrs (_: v: v.enable) {
+    ${vhostDomain} = {
+      enable = cfg.observer.dashy.enable;
+      port = config.services.docker-dashy.port;
+      redirects = { };
+      nginxExtraConfig = "";
+    };
+    ${grafanaDomain} = {
+      enable = true;
+      port = grafanaPort;
+      # rewrite public dashboard URLs to shorter ones
+      redirects = mapAttrs'
+        (name: hash: nameValuePair "/${name}" "/public-dashboards/${hash}")
+        cfg.observer.grafana.publicDashboards;
+      nginxExtraConfig = "";
+    };
+    ${uptimeKumaDomain} = {
+      enable = cfg.observer.uptimeKuma.enable;
+      port = uptimeKumaPort;
+      redirects = { };
+      nginxExtraConfig = "";
+    };
+    "status.${vhostDomain}" = {
+      enable = cfg.observer.uptimeKuma.enable;
+      port = uptimeKumaPort;
+      redirects = { };
+      nginxExtraConfig = ''
+        proxy_set_header Host status.${vhostDomain};
+        proxy_set_header X-Forwarded-Host status.${vhostDomain};
+      '';
+    };
+    ${promDomain} = {
+      enable = !cfg.observer.victoriametrics.enable;
+      port = promPort;
+      redirects = { };
+      nginxExtraConfig = "";
+    };
+    ${vmDomain} = {
+      enable = cfg.observer.victoriametrics.enable;
+      port = vmPort;
+      redirects = { };
+      nginxExtraConfig = "";
+    };
+    # the domain for Loki logs to be pushed to is configured separately, so that
+    # it can also be used in the observed host alloy config.
+    ${cfg.loki.domain} = {
+      enable = cfg.loki.enable;
+      port = cfg.loki.port;
+      redirects = { };
+      # Alloy batches up to 1 MiB of log lines (before snappy compression) per
+      # push, which can exceed nginx's default 1 MiB request body limit.
+      nginxExtraConfig = "client_max_body_size 16m;";
+    };
+  });
 
   # All systems configured by the flake. Used to generate scrape targets.
   allHostConfigs = mapAttrs (_: system: system.config) self.outputs.nixosConfigurations;
@@ -53,7 +125,7 @@ let
       hostConfigs = filterAttrs (_: config: !config.profiles.observability.scrapeTailscale) allHostConfigs;
       mkHostExporters = (instance: config:
         let
-          subdomain = "${instance}.sys.home.${cfg.observer.rootDomain}";
+          subdomain = "${instance}.sys.${cfg.observer.lanDomain}";
           mkExporter = newMkExporter {
             inherit instance;
             hostname = subdomain;
@@ -68,7 +140,7 @@ let
     let
       mkScrapeConfig = (instance: config:
         let
-          subdomain = "${instance}.eclss.home.${cfg.observer.rootDomain}";
+          subdomain = "${instance}.eclss.${cfg.observer.lanDomain}";
           eclssdPort = config.services.eclssd.server.port;
         in
         {
@@ -91,10 +163,21 @@ in
     {
       enable = mkEnableOption "observability collector";
       enableUnifi = mkEnableOption "Unifi poller";
-      rootDomain = mkOption {
+      lanDomain = mkOption {
         type = types.str;
-        default = "elizas.website";
-        description = "The root domain for observability services.";
+        default = config.profiles.acme.domain;
+        defaultText = literalExpression "config.profiles.acme.domain";
+        example = "home.example.com";
+        description = ''
+          The LAN DNS domain for discovering scraped hosts.
+
+          This only affects how the observer finds other hosts. The observability
+          services are always served under `profiles.acme.domain`, since
+          their vhosts use that certificate.
+
+          Eventually, this will probably change to using networking.fqdn to
+          discover hosts on the LAN.
+        '';
       };
 
       victoriametrics = {
@@ -202,7 +285,7 @@ in
           "auth.anonymous".org_role = "Viewer";
 
           server = {
-            domain = "grafana.${cfg.observer.rootDomain}";
+            domain = "grafana.${vhostDomain}";
             serve_from_sub_path = true;
             http_port = mkDefault 9094;
             http_addr = "127.0.0.1";
@@ -424,13 +507,22 @@ in
         ];
       };
 
-      assertions = [{
-        assertion = cfg.observer.grafana.useSystemPostgres -> config.services.postgresql.enable;
-        message = ''
-          profiles.observability.observer.grafana.useSystemPostgres is set, but
-          `services.postgresql` is not enabled.
-        '';
-      }];
+      assertions = [
+        {
+          assertion = cfg.observer.grafana.useSystemPostgres -> config.services.postgresql.enable;
+          message = ''
+            profiles.observability.observer.grafana.useSystemPostgres is set, but
+            `services.postgresql` is not enabled.
+          '';
+        }
+        {
+          assertion = config.profiles.acme.enable;
+          message = ''
+            profiles.observability.observer: `profiles.acme` must be enabled to
+            request TLS certificates for observability services.
+          '';
+        }
+      ];
 
       warnings = mkMerge [
         (mkIf cfg.snmp.enable [ "i haven't finished the SNMP config so this probly wont work" ])
@@ -496,7 +588,12 @@ in
             ];
         };
 
-      networking.firewall.allowedTCPPorts = [ vmPort ];
+      # VictoriaMetrics is reached through its vhost, so its port is not opened
+      # on the LAN. The Apple Health ingester container still connects to it
+      # directly, via the Docker bridge (`host.docker.internal`), which the
+      # firewall does not trust by default.
+      networking.firewall.interfaces.docker0.allowedTCPPorts =
+        mkIf cfg.observer.appleHealthIngester.enable [ vmPort ];
 
       # Apple Health ingester, which writes to VictoriaMetrics' InfluxDB API.
       virtualisation.oci-containers.containers = mkIf cfg.observer.appleHealthIngester.enable (
@@ -564,7 +661,7 @@ in
           enable = true;
           settings = {
             pageInfo = {
-              title = "home.${cfg.observer.rootDomain}";
+              title = vhostDomain;
             };
             appConfig = {
               # theme = "nord-frost";
@@ -624,17 +721,17 @@ in
                   {
                     title = "Noctis BMC";
                     icon = "mdi-console-network-outline";
-                    url = "http://noctis-bmc.sys.home.${cfg.observer.rootDomain}";
+                    url = "http://noctis-bmc.sys.${cfg.observer.lanDomain}";
                   }
                   {
                     title = "Rack #1 PDU #1";
                     icon = "mdi-power-socket-us";
-                    url = "http://pdu1.rack1.home.${cfg.observer.rootDomain}";
+                    url = "http://pdu1.rack1.${cfg.observer.lanDomain}";
                   }
                 ] ++ (lists.optional cfg.observer.victoriametrics.enable {
                   title = "VictoriaMetrics";
                   icon = "si-victoriametrics";
-                  url = "https://${config.networking.hostName}.sys.home.${cfg.observer.rootDomain}:${toString vmPort}";
+                  url = "https://${vmDomain}";
                 });
               }
             ];
@@ -644,91 +741,37 @@ in
       })
 
     #### nginx reverse proxy ####
-    {
-      services.nginx.virtualHosts =
-        let
+    # if nginx is enabled, configure it to serve the vhosts in `proxiedVhosts`.
+    (mkIf config.services.nginx.enable {
+      services.nginx.virtualHosts = mapAttrs
+        (name: v: {
           forceSSL = true;
-          useACMEHost = "home.${cfg.observer.rootDomain}";
-        in
-        mkMerge [
-          (mkIf config.profiles.nginx.enable {
-            "home.${cfg.observer.rootDomain}" = {
-              locations."/" = {
-                proxyPass = "http://127.0.0.1:${toString config.services.docker-dashy.port}/";
-              };
+          useACMEHost = vhostDomain;
+          locations = mapAttrs
+            (_: target: { return = "301 $scheme://${name}${target}"; })
+            v.redirects // {
+            "/" = {
+              proxyPass = "http://127.0.0.1:${toString v.port}/";
+              proxyWebsockets = true;
+              extraConfig = v.nginxExtraConfig;
             };
+          };
+        })
+        proxiedVhosts;
+    })
 
-            ${grafanaDomain} =
-              let
-                # rewrite public dashboard URLs to shorter ones
-                redirects = mapAttrs'
-                  (name: hash:
-                    let
-                      location = "/${name}";
-                      return = "301 $scheme://${grafanaDomain}/public-dashboards/${hash}";
-                    in
-                    nameValuePair location {
-                      inherit return;
-                    })
-                  cfg.observer.grafana.publicDashboards;
-                locations = redirects // {
-                  "/" = {
-                    proxyPass = "http://127.0.0.1:${ toString grafanaPort}/";
-                    proxyWebsockets = true;
-                  };
-                };
-              in
-              {
-                inherit locations forceSSL useACMEHost;
-              };
-
-            ${uptimeKumaDomain} = {
-              inherit forceSSL useACMEHost;
-              locations."/" = {
-                proxyPass = "http://127.0.0.1:${toString uptimeKumaPort}/";
-                proxyWebsockets = true;
-              };
-            };
-
-            "status.${cfg.observer.rootDomain}" = {
-              inherit forceSSL useACMEHost;
-              locations."/" = {
-                proxyPass = "http://127.0.0.1:${ toString uptimeKumaPort}/";
-                proxyWebsockets = true;
-                extraConfig = ''
-                  proxy_set_header Host status.${cfg.observer.rootDomain};
-                  proxy_set_header X-Forwarded-Host status.${cfg.observer.rootDomain};
-                '';
-              };
-            };
-
-            "${config.networking.hostName}.local" = {
-              locations."/grafana/" = {
-                proxyPass = "http://127.0.0.1:${toString grafanaPort}/";
-                proxyWebsockets = true;
-                extraConfig = "proxy_redirect default;";
-              };
-              locations."/prometheus/" = {
-                proxyPass = "http://127.0.0.1:${toString promPort}/";
-                proxyWebsockets = true;
-                extraConfig = "proxy_redirect default;";
-              };
-            };
-          })
-
-          # NOTE: unlike the other vhosts, this one is not conditional on
-          # `profiles.nginx.enable`.
-          (mkIf (!cfg.observer.victoriametrics.enable) {
-            ${promDomain} = {
-              inherit forceSSL useACMEHost;
-              locations."/" = {
-                proxyPass = "http://127.0.0.1:${toString promPort}/";
-                proxyWebsockets = true;
-              };
-            };
-          })
-        ];
-    }
+    #### caddy reverse proxy ####
+    # if caddy is enabled, configure it to serve the vhosts in `proxiedVhosts`.
+    (mkIf config.services.caddy.enable {
+      services.caddy.virtualHosts = mapAttrs
+        (_: v: {
+          useACMEHost = vhostDomain;
+          extraConfig = concatStrings
+            (mapAttrsToList (path: target: "redir ${path} ${target} permanent\n") v.redirects)
+          + "reverse_proxy 127.0.0.1:${toString v.port}\n";
+        })
+        proxiedVhosts;
+    })
 
     #### Alloy: nginx log scraping ####
     (mkIf config.profiles.nginx.enable {
