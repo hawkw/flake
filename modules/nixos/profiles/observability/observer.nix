@@ -464,35 +464,37 @@ in
 
     #### VictoriaMetrics ####
     (mkIf cfg.observer.victoriametrics.enable {
-      services.victoriametrics = {
-        enable = true;
-        listenAddress = ":${toString vmPort}";
-        extraOptions =
-          let
-            scrapeConfigFile = (pkgs.formats.yaml { }).generate "prom-scrape-config.yml" {
-              scrape_configs = config.services.prometheus.scrapeConfigs;
-            };
-            cfg = cfg.observer.victoriametrics;
-          in
-          mkMerge [
-            [
-              # required for victoriametrics to parse the config
-              "-promscrape.config.strictParse=false"
-              "-promscrape.config=${scrapeConfigFile}"
-              # rename influxdb metrics names to not be malformed in
-              # prometheus
-              # e.g. change `/` to `_`, etc
-              "-usePromCompatibleNaming=true"
-              # Per the VictoriaMetrics docs, there can sometimes be data read
-              # corruption on ZFS when using the `mincore()` syscall:
-              # https://docs.victoriametrics.com/victoriametrics/troubleshooting/#filesystem-read-corruption-on-zfs
-              "-fs.disableMincore"
-            ]
-            (mkIf cfg.inMemoryDataFlushInterval [
-              "-inmemoryDataFlushInterval=${cfg.inMemoryDataFlushInterval}"
-            ])
-          ];
-      };
+      services.victoriametrics =
+        let
+          vmCfg = cfg.observer.victoriametrics;
+          scrapeConfigFile = (pkgs.formats.yaml { }).generate "prom-scrape-config.yml" {
+            scrape_configs = config.services.prometheus.scrapeConfigs;
+          };
+        in
+        {
+          enable = true;
+          listenAddress = ":${toString vmPort}";
+          inherit (vmCfg) retentionPeriod;
+          extraOptions =
+            mkMerge [
+              [
+                # required for victoriametrics to parse the config
+                "-promscrape.config.strictParse=false"
+                "-promscrape.config=${scrapeConfigFile}"
+                # rename influxdb metrics names to not be malformed in
+                # prometheus
+                # e.g. change `/` to `_`, etc
+                "-usePromCompatibleNaming=true"
+                # Per the VictoriaMetrics docs, there can sometimes be data read
+                # corruption on ZFS when using the `mincore()` syscall:
+                # https://docs.victoriametrics.com/victoriametrics/troubleshooting/#filesystem-read-corruption-on-zfs
+                "-fs.disableMincore"
+              ]
+              (mkIf (vmCfg.inMemoryDataFlushInterval != null) [
+                "-inmemoryDataFlushInterval=${vmCfg.inMemoryDataFlushInterval}"
+              ])
+            ];
+        };
 
       networking.firewall.allowedTCPPorts = [ vmPort ];
 
