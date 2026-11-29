@@ -20,7 +20,9 @@ in
       enable = mkOption {
         type = types.bool;
         default = true;
-        description = "use VictoriaMetrics as the timeseries database (instead of Prometheus).";
+        description = ''
+          use VictoriaMetrics as the timeseries database (instead of Prometheus).
+        '';
       };
       port = mkOption {
         type = types.int;
@@ -30,13 +32,19 @@ in
     };
 
     grafana = {
+      useSystemPostgres = mkOption {
+        type = types.bool;
+        default = false;
+        description = "use the system PostgreSQL database for Grafana.";
+      };
       publicDashboards = mkOption {
         type = with types; attrsOf str;
         description = ''
           A map of URL paths to Grafana public dashboard URLs. A redirect
           for each path to the corresponding public dashboard URL will be
           added to NGINX.'';
-        default = {
+        default = { };
+        example = {
           "eclss" = "5c87345de11549dca71df920f8de526d";
           "eliza-ops" = "bc53c5457dbd4705bb0d56e67f57408c";
         };
@@ -141,6 +149,7 @@ in
               http_port = mkDefault 9094;
               http_addr = "127.0.0.1";
             };
+            
             security = {
               admin_user = "admin";
               # default, pls changeme
