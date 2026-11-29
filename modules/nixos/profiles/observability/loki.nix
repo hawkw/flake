@@ -114,9 +114,23 @@ in
 
     #### OBSERVER: Loki server ####
     (mkIf (cfg.loki.enable && cfg.observer.enable) (
-      let dataDir = config.services.loki.dataDir;
-      in {
-
+      let
+        # Loki's systemd `StateDirectory=`, relative to /var/lib.
+        stateDir = "loki";
+        dataDir = "/var/lib/${stateDir}";
+      in
+      {
+        # Let systemd create Loki's data directory, and chown it to Loki's user,
+        # when Loki starts, rather than having user activation create it as
+        # Loki's home directory (`createHome`). Having systemd do it by creating
+        # the `StateDirectory` instead ensures that this happens when the
+        # service starts, which (if we are using `requiresZfsMounts`) will only
+        # happen after the dataset is mounted.
+        users.users.${config.services.loki.user}.createHome = mkForce false;
+        systemd.services.loki.serviceConfig = {
+          StateDirectory = stateDir;
+          StateDirectoryMode = "0700";
+        };
 
         services.grafana.provision.datasources.settings.datasources = [
           {
@@ -136,7 +150,9 @@ in
         #### OBSERVER: Loki ####
         services.loki = {
           enable = true;
-          dataDir = mkDefault "/var/lib/loki";
+          # This must be set by this module, as we configure `StateDirectory` to
+          # create it. A conflicting definition will break things.
+          inherit dataDir;
           configuration = {
             # TODO(eliza): auth?
             auth_enabled = false;
