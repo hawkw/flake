@@ -17,6 +17,11 @@ let
   appleHealthPort = 6969;
   vmPort = cfg.observer.victoriametrics.port;
   vmGrafanaDatasource = "victoriametrics-datasource";
+  # Grafana psotgres database settings
+  grafanaPgDb = {
+    name = "grafana";
+    user = "grafana";
+  };
 
   # All systems configured by the flake. Used to generate scrape targets.
   allHostConfigs = mapAttrs (_: system: system.config) self.outputs.nixosConfigurations;
@@ -87,6 +92,7 @@ in
       default = "elizas.website";
       description = "The root domain for observability services.";
     };
+
     victoriametrics = {
       enable = mkOption {
         type = types.bool;
@@ -105,7 +111,7 @@ in
     grafana = {
       useSystemPostgres = mkOption {
         type = types.bool;
-        default = false;
+        default = config.services.postgres.enable;
         description = "use the system PostgreSQL database for Grafana.";
       };
       publicDashboards = mkOption {
@@ -159,6 +165,11 @@ in
           plugins = mkIf cfg.observer.victoriametrics.enable {
             # see https://docs.victoriametrics.com/grafana-datasource/#why-victoriametrics-datasource-is-unsigned
             allow_loading_unsigned_plugins = vmGrafanaDatasource;
+          };
+
+          database = mkIf (cfg.observer.grafana.useSystemPostgres && services.postgresql.enable) {
+            inherit (grafanaPgDb) name user;
+            type = "postgres";
           };
         };
 
@@ -354,7 +365,15 @@ in
         ];
       };
 
-      warnings = mkIf cfg.snmp.enable [ "i haven't finished the SNMP config so this probly wont work" ];
+      assertions = mkMerge [
+        (mkIf (cfg.observer.grafana.useSystemPostgres && !services.postgresql.enable) [
+          "grafana is configured to use the system's postgres instance, but postgresis not enabled"
+        ])
+      ];
+
+      warnings = mkMerge [
+        (mkIf cfg.snmp.enable [ "i haven't finished the SNMP config so this probly wont work" ])
+      ];
 
       age.secrets = mkIf cfg.observer.enableUnifi {
         unpoller-copernicus.rekeyFile = ./unpoller-copernicus.age;
@@ -369,8 +388,8 @@ in
         enable = true;
         description = "Prometheus mDNS service discovery";
         unitConfig = { Type = "simple"; };
-        # prometheus will warn if the scrape target file is missing, so ensure this
-        # service starts first.
+        # prometheus will warn if the scrape target file is missing, so ensure
+        # this service starts first.
         before = [ "prometheus.service" ];
         serviceConfig = {
           ExecStart = ''
@@ -680,6 +699,31 @@ in
           }
         }
       '';
+    })
+
+    (mkIf (cfg.observer.grafana.useSystemPostgres && services.postgresql.enable) {
+
+      # If Grafana is configured to use the system postgres, make sure that a
+      # database exists for it.
+      services.postgresql = {
+        ensureDatabases = [ grafanaPgDb.name ];
+        ensureUsers = [{
+          name = grafanaPgDb.user;
+          ensureDBOwnership = true;
+        }];
+        # Host-based authentication for grafana
+        authentication = ''
+          local ${grafanaPgDb.name} ${grafanaPgDb.user} peer
+          local all ${grafanaPgDb.user} reject
+        '';
+      };
+
+      # If Grafana is using the local postgres, it cannot start unless Postgres
+      # is up.
+      systemd.services.grafana = {
+        after = [ "postgresql.target" ];
+        requires = [ "postgresql.target" ];
+      };
     })
   ]);
 }
