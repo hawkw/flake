@@ -86,7 +86,7 @@ in
 {
   options.profiles.observability.observer =
     let
-      vmDuration = types.strMatching ''[0-9]+[smhdw]?'';
+      vmDuration = types.strMatching ''[0-9]+[smhdwy]?'';
     in
     {
       enable = mkEnableOption "observability collector";
@@ -150,14 +150,12 @@ in
             [1]: https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#storage
           '';
         };
-
-
       };
 
       grafana = {
         useSystemPostgres = mkOption {
           type = types.bool;
-          default = config.services.postgres.enable;
+          default = config.services.postgresql.enable;
           description = "use the system PostgreSQL database for Grafana.";
         };
         publicDashboards = mkOption {
@@ -176,6 +174,18 @@ in
         secretKeyFile = mkOption {
           type = types.path;
         };
+      };
+
+      appleHealthIngester = {
+        enable = mkEnableOption "ingest data from Apple Health (requires victoriametrics)";
+      };
+
+      dashy = {
+        enable = mkEnableOption "enable Dashy homepage";
+      };
+
+      uptimeKuma = {
+        enable = mkEnableOption "enable Uptime Kuma uptime monitoring";
       };
     };
 
@@ -213,9 +223,12 @@ in
             allow_loading_unsigned_plugins = vmGrafanaDatasource;
           };
 
-          database = mkIf (cfg.observer.grafana.useSystemPostgres && services.postgresql.enable) {
+          database = mkIf (cfg.observer.grafana.useSystemPostgres && config.services.postgresql.enable) {
             inherit (grafanaPgDb) name user;
             type = "postgres";
+            # Connect over the Unix socket, since the `pg_hba` rules below only
+            # allow `local` (socket) connections with peer authentication.
+            host = "/run/postgresql";
           };
         };
 
@@ -411,11 +424,13 @@ in
         ];
       };
 
-      assertions = mkMerge [
-        (mkIf (cfg.observer.grafana.useSystemPostgres && !services.postgresql.enable) [
-          "grafana is configured to use the system's postgres instance, but postgresis not enabled"
-        ])
-      ];
+      assertions = [{
+        assertion = cfg.observer.grafana.useSystemPostgres -> config.services.postgresql.enable;
+        message = ''
+          profiles.observability.observer.grafana.useSystemPostgres is set, but
+          `services.postgresql` is not enabled.
+        '';
+      }];
 
       warnings = mkMerge [
         (mkIf cfg.snmp.enable [ "i haven't finished the SNMP config so this probly wont work" ])
@@ -482,143 +497,149 @@ in
       networking.firewall.allowedTCPPorts = [ vmPort ];
 
       # Apple Health ingester, which writes to VictoriaMetrics' InfluxDB API.
-      virtualisation.oci-containers.containers = let hostDnsName = "host.docker.internal"; in {
-        apple-health-ingester = {
-          image = "irvinlim/apple-health-ingester:v0.4.0";
-          cmd = [
-            "--log=debug"
-            "--backend.influxdb"
-            "--influxdb.serverURL=http://${hostDnsName}:${toString vmPort}"
-            "--influxdb.orgName=eliza-networks"
-            "--influxdb.metricsBucketName=apple_health_metrics"
-            "--influxdb.workoutsBucketName=apple_health_workouts"
-            "--http.listenAddr=:${toString appleHealthPort}"
-            #                 ngester \
-            # --backend.influxdb \
-            # --influxdb.serverURL=http://localhost:8086 \
-            # --influxdb.authToken=INFLUX_API_TOKEN \
-            # --influxdb.orgName=my-org \
-            # --influxdb.metricsBucketName=apple_health_metrics \
-            # --influxdb.workoutsBucketName=apple_health_workouts
-          ];
-          environment = {
-            TZ = "${config.time.timeZone}";
+      virtualisation.oci-containers.containers = mkIf cfg.observer.appleHealthIngester.enable (
+        let
+          hostDnsName = "host.docker.internal";
+        in
+        {
+          apple-health-ingester = {
+            image = "irvinlim/apple-health-ingester:v0.4.0";
+            cmd = [
+              "--log=debug"
+              "--backend.influxdb"
+              "--influxdb.serverURL=http://${hostDnsName}:${toString vmPort}"
+              "--influxdb.orgName=eliza-networks"
+              "--influxdb.metricsBucketName=apple_health_metrics"
+              "--influxdb.workoutsBucketName=apple_health_workouts"
+              "--http.listenAddr=:${toString appleHealthPort}"
+              #                 ngester \
+              # --backend.influxdb \
+              # --influxdb.serverURL=http://localhost:8086 \
+              # --influxdb.authToken=INFLUX_API_TOKEN \
+              # --influxdb.orgName=my-org \
+              # --influxdb.metricsBucketName=apple_health_metrics \
+              # --influxdb.workoutsBucketName=apple_health_workouts
+            ];
+            environment = {
+              TZ = "${config.time.timeZone}";
+            };
+            ports = [
+              "${toString appleHealthPort}:${toString appleHealthPort}"
+            ];
+            extraOptions = [
+              "--add-host=${hostDnsName}:host-gateway"
+            ];
           };
-          ports = [
-            "${toString appleHealthPort}:${toString appleHealthPort}"
-          ];
-          extraOptions = [
-            "--add-host=${hostDnsName}:host-gateway"
-          ];
-        };
-      };
+        }
+      );
     })
 
     #### Uptime Kuma ####
-    {
-      services.uptime-kuma = {
-        enable = true;
-        settings = {
-          PORT = toString uptimeKumaPort;
+    (mkIf cfg.observer.uptimeKuma.enable
+      {
+        services.uptime-kuma = {
+          enable = true;
+          settings = {
+            PORT = toString uptimeKumaPort;
+          };
         };
-      };
-      # service configs for uptime-kuma that the upstream NixOS module
-      # doesn't have options for
-      systemd.services.uptime-kuma = {
-        # add the 'docker' group so that `uptime-kuma` can monitor local
-        # Docker containers' up-ness.
-        serviceConfig.SupplementaryGroups = "docker";
-        # add tailscale to the PATH so that the tailscale ping thingy
-        # works.
-        path = [ pkgs.tailscale ];
-      };
-    }
+        # service configs for uptime-kuma that the upstream NixOS module
+        # doesn't have options for
+        systemd.services.uptime-kuma = {
+          # add the 'docker' group so that `uptime-kuma` can monitor local
+          # Docker containers' up-ness.
+          serviceConfig.SupplementaryGroups = "docker";
+          # add tailscale to the PATH so that the tailscale ping thingy
+          # works.
+          path = [ pkgs.tailscale ];
+        };
+      })
 
     #### Dashy homepage ####
-    {
-      services.docker-dashy = {
-        enable = true;
-        settings = {
-          pageInfo = {
-            title = "home.${cfg.observer.rootDomain}";
-          };
-          appConfig = {
-            # theme = "nord-frost";
-            layout = "auto";
-            iconSize = "medium";
-            language = "en";
-            statusCheck = true;
-            hideComponents.hideSettings = false;
-          };
-          sections = [
-            # {
-            #   name = "overview";
-            #   widgets = [
-            #     { type = "system-info"; }
-            #   ];
-            # }
-            {
-              name = "monitoring";
-              icon = "fas fa-monitor-heart-rate";
-              items = [
-                {
-                  title = "Grafana";
-                  icon = "si-grafana";
-                  url = "https://${grafanaDomain}";
-                }
-                {
+    (mkIf cfg.observer.dashy.enable
+      {
+        services.docker-dashy = {
+          enable = true;
+          settings = {
+            pageInfo = {
+              title = "home.${cfg.observer.rootDomain}";
+            };
+            appConfig = {
+              # theme = "nord-frost";
+              layout = "auto";
+              iconSize = "medium";
+              language = "en";
+              statusCheck = true;
+              hideComponents.hideSettings = false;
+            };
+            sections = [
+              # {
+              #   name = "overview";
+              #   widgets = [
+              #     { type = "system-info"; }
+              #   ];
+              # }
+              {
+                name = "monitoring";
+                icon = "fas fa-monitor-heart-rate";
+                items = [
+                  {
+                    title = "Grafana";
+                    icon = "si-grafana";
+                    url = "https://${grafanaDomain}";
+                  }
+                ] ++ (lists.optional cfg.observer.uptimeKuma.enable {
                   title = "Uptime Kuma";
                   icon = "si-uptime-kuma";
                   url = "https://${uptimeKumaDomain}";
-                }
-              ];
-            }
-            {
-              name = "dashboards";
-              icon = "fas fa-monitor-heart-rate";
-              items = [
-                {
-                  title = "ECLSS";
-                  icon = "mdi-thermometer-lines";
-                  url = "https://${grafanaDomain}/eclss";
-                }
-                {
-                  title = "ElizaOps";
-                  icon = "mdi-heart-pulse";
-                  url = "https://${grafanaDomain}/eliza-ops";
-                }
-              ];
-            }
-            {
-              name = "LAN";
-              icon = "mdi-lan";
-              items = [
-                {
-                  title = "Unifi";
-                  icon = "si-ubiquiti";
-                  url = "https://unifi";
-                }
-                {
-                  title = "Noctis BMC";
-                  icon = "mdi-console-network-outline";
-                  url = "http://noctis-bmc.sys.home.${cfg.observer.rootDomain}";
-                }
-                {
-                  title = "Rack #1 PDU #1";
-                  icon = "mdi-power-socket-us";
-                  url = "http://pdu1.rack1.home.${cfg.observer.rootDomain}";
-                }
-              ] ++ (lists.optional cfg.observer.victoriametrics.enable {
-                title = "VictoriaMetrics";
-                icon = "si-victoriametrics";
-                url = "https://${config.networking.hostName}.sys.home.${cfg.observer.rootDomain}:${toString vmPort}";
-              });
-            }
-          ];
+                });
+              }
+              {
+                name = "dashboards";
+                icon = "fas fa-monitor-heart-rate";
+                items = [
+                  {
+                    title = "ECLSS";
+                    icon = "mdi-thermometer-lines";
+                    url = "https://${grafanaDomain}/eclss";
+                  }
+                  {
+                    title = "ElizaOps";
+                    icon = "mdi-heart-pulse";
+                    url = "https://${grafanaDomain}/eliza-ops";
+                  }
+                ];
+              }
+              {
+                name = "LAN";
+                icon = "mdi-lan";
+                items = [
+                  {
+                    title = "Unifi";
+                    icon = "si-ubiquiti";
+                    url = "https://unifi";
+                  }
+                  {
+                    title = "Noctis BMC";
+                    icon = "mdi-console-network-outline";
+                    url = "http://noctis-bmc.sys.home.${cfg.observer.rootDomain}";
+                  }
+                  {
+                    title = "Rack #1 PDU #1";
+                    icon = "mdi-power-socket-us";
+                    url = "http://pdu1.rack1.home.${cfg.observer.rootDomain}";
+                  }
+                ] ++ (lists.optional cfg.observer.victoriametrics.enable {
+                  title = "VictoriaMetrics";
+                  icon = "si-victoriametrics";
+                  url = "https://${config.networking.hostName}.sys.home.${cfg.observer.rootDomain}:${toString vmPort}";
+                });
+              }
+            ];
 
+          };
         };
-      };
-    }
+      })
 
     #### nginx reverse proxy ####
     {
@@ -757,7 +778,7 @@ in
       '';
     })
 
-    (mkIf (cfg.observer.grafana.useSystemPostgres && services.postgresql.enable) {
+    (mkIf (cfg.observer.grafana.useSystemPostgres && config.services.postgresql.enable) {
 
       # If Grafana is configured to use the system postgres, make sure that a
       # database exists for it.

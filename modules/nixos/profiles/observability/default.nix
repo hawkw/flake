@@ -122,7 +122,7 @@ in
             openFirewall = mkDefault true;
           };
 
-          postgres = mkIf config.services.postgres.enable {
+          postgres = mkIf config.services.postgresql.enable {
             enable = mkDefault true;
             openFirewall = mkDefault true;
           };
