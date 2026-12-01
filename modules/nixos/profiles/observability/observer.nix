@@ -7,7 +7,7 @@ with lib;
 let
   cfg = config.profiles.observability;
   enabled = cfg.enable && cfg.observer.enable;
-  mdnsJson = "/etc/prometheus/mdns-sd.json";
+
   grafanaPort = config.services.grafana.settings.server.http_port;
   promPort = config.services.prometheus.port;
   uptimeKumaPort = 3001;
@@ -27,7 +27,9 @@ let
   # `grafana.<domain>`).
   vhostDomain = config.profiles.acme.domain;
   # Service domains
-  vmDomain = "victoriametrics.${vhostDomain}";
+  # Configured separately from `vhostDomain`, since every host's vmagent pushes
+  # to it (see `default.nix`).
+  vmDomain = cfg.victoriametricsDomain;
   grafanaDomain = config.services.grafana.settings.server.domain;
   promDomain = "prometheus.${vhostDomain}";
   uptimeKumaDomain = "uptime.${vhostDomain}";
@@ -106,43 +108,36 @@ let
 
   # All systems configured by the flake. Used to generate scrape targets.
   allHostConfigs = mapAttrs (_: system: system.config) self.outputs.nixosConfigurations;
+  # All hosts which the victoriametrics instance should scrape directly. Systems
+  # using a local vmagent push their metrics to the remote write endpoint, so
+  # they do not need to be included here.
+  scrapeHosts = filterAttrs
+    (_: cfg: !cfg.profiles.observability.vmagent.enable)
+    allHostConfigs;
 
-  newMkExporter = { instance, hostname ? instance }: (service: exporter: {
-    targets = [ "${hostname}:${toString exporter.port}" ];
-    labels = {
-      inherit instance service;
-    };
-  });
-
-  # tailscale scrape targets
-  tailscaleScrapeTargets =
-    let
-      hostConfigs = filterAttrs (_: config: config.profiles.observability.scrapeTailscale) allHostConfigs;
-      mkHostExporters =
-        (instance: config:
+  # Scrape targets for directly-scraped hosts. This is generated from the list
+  # of systems which do not use local vmagent to push metrics, and scrapes those
+  # hosts by their LAN DNS names.
+  #
+  # Job names, labels, and other settings come from each host's
+  # `promscrape.targets`.
+  lanScrapeConfigs = mapAttrsToList
+    (job_name: static_configs: {
+      inherit job_name static_configs;
+    })
+    (zipAttrs (mapAttrsToList
+      (host: hostCfg: mapAttrs
+        (_: target:
           let
-            mkExporter = newMkExporter {
-              inherit instance;
-            };
+            # TODO(eliza): use networking.fqdn for this...
+            domain = "${host}.sys.${cfg.observer.lanDomain}";
           in
-          mapAttrsToList mkExporter config.profiles.observability.enabledExporters);
-    in
-    concatLists (mapAttrsToList mkHostExporters hostConfigs);
-  # local domain scrape targets
-  lanScrapeTargets =
-    let
-      hostConfigs = filterAttrs (_: config: !config.profiles.observability.scrapeTailscale) allHostConfigs;
-      mkHostExporters = (instance: config:
-        let
-          subdomain = "${instance}.sys.${cfg.observer.lanDomain}";
-          mkExporter = newMkExporter {
-            inherit instance;
-            hostname = subdomain;
-          };
-        in
-        mapAttrsToList mkExporter config.profiles.observability.enabledExporters);
-    in
-    concatLists (mapAttrsToList mkHostExporters hostConfigs);
+          {
+            targets = [ "${domain}:${toString target.port}" ];
+            inherit (target) labels;
+          })
+        hostCfg.profiles.observability.promscrape.targets)
+      scrapeHosts));
 
   # eclssd scrape targets
   eclssScrapeTargets =
@@ -372,6 +367,8 @@ in
         # Only run the Prometheus server if VictoriaMetrics is not the TSDB.
         enable = mkIf (!cfg.observer.victoriametrics.enable) true;
         port = mkIf (!cfg.observer.victoriametrics.enable) (mkDefault 9001);
+        # VictoriaMetrics gets these in its own scrape config file.
+        globalConfig = mkIf (!cfg.observer.victoriametrics.enable) cfg.promscrape.defaultConfig;
 
         exporters = {
           nginx = {
@@ -420,45 +417,17 @@ in
           };
         };
 
+        # N.B. that job names must be unique. The exporters on every host
+        # (including this one, and including the SNMP and UniFi exporters) are
+        # in `lanScrapeConfigs`, or pushed by vmagent, so they must not get
+        # jobs of their own here.
         scrapeConfigs = mkMerge [
+          # Exporters on hosts without vmagent.
+          lanScrapeConfigs
           [
-            # tailscale service discovery
-            {
-              job_name = "tailscale";
-              scrape_interval = "10s";
-              scrape_timeout = "8s";
-              metrics_path = "/metrics";
-              scheme = "http";
-              static_configs = tailscaleScrapeTargets;
-              relabel_configs = [
-                {
-                  source_labels = [ "__address__" ];
-                  target_label = "address";
-                }
-              ];
-            }
-            # local DNS service discovery
-            {
-              job_name = "lan";
-              scrape_interval = "10s";
-              scrape_timeout = "8s";
-              metrics_path = "/metrics";
-              scheme = "http";
-              static_configs = lanScrapeTargets;
-              relabel_configs = [
-                {
-                  source_labels = [ "__address__" ];
-                  target_label = "address";
-                }
-              ];
-            }
             # eclss
             {
               job_name = "eclss";
-              scrape_interval = "10s";
-              scrape_timeout = "8s";
-              metrics_path = "/metrics";
-              scheme = "http";
               static_configs = eclssScrapeTargets;
               relabel_configs = [
                 {
@@ -472,65 +441,33 @@ in
                 # }
               ];
             }
-            # local services
+            # Loki's own metrics.
             {
-              job_name = "${config.networking.hostName}";
-              static_configs =
-                [
-                  {
-                    targets = [ "127.0.0.1:${toString cfg.loki.port}" ];
-                    labels = {
-                      service = "loki";
-                      instance = "${config.networking.hostName}";
-                    };
-                  }
-                ];
+              job_name = "loki";
+              static_configs = [{
+                targets = [ "127.0.0.1:${toString cfg.loki.port}" ];
+                labels.instance = config.networking.hostName;
+              }];
             }
           ]
-
-          # mDNS service discovery
-          (mkIf cfg.prometheusMdns.enable [
-            {
-              job_name = "mdns-sd";
-              scrape_interval = "10s";
-              scrape_timeout = "8s";
-              metrics_path = "/metrics";
-              scheme = "http";
-              file_sd_configs = [{
-                files = [ mdnsJson ];
-                refresh_interval = "5m";
-              }];
-              relabel_configs = [
-                {
-                  source_labels = [ "__meta_service" ];
-                  target_label = "service";
-                }
-                {
-                  source_labels = [ "__meta_host" ];
-                  target_label = "host";
-                }
-              ];
-            }
-          ])
-
-          (mkIf cfg.snmp.enable [
-            {
-              job_name = "snmp_exporter";
-              static_configs = [
-                {
-                  targets = [ "127.0.0.1:${toString config.services.prometheus.exporters.snmp.port}" ];
-                  labels = {
-                    service = "snmp-exporter";
-                    instance = "${config.networking.hostName}";
-                  };
-                }
-              ];
-            }
-          ])
         ];
       };
 
       assertions = [
+        (
+          let
+            jobs = map (j: j.job_name) config.services.prometheus.scrapeConfigs;
+            duplicates = unique (filter (j: count (x: x == j) jobs > 1) jobs);
+          in
+          {
+            assertion = duplicates == [ ];
+            message = ''
+              profiles.observability.observer: Prometheus scrape job names must
+              be unique, but these are defined more than once:
+              ${concatStringsSep ", " duplicates}
+            '';
+          }
+        )
         {
           assertion = cfg.observer.grafana.useSystemPostgres -> config.services.postgresql.enable;
           message = ''
@@ -574,33 +511,17 @@ in
       ];
     }
 
-    #### Prometheus mDNS service discovery ####
-    (mkIf cfg.prometheusMdns.enable {
-      environment.systemPackages = with pkgs; [ prometheusMdns ];
-
-      systemd.services.prometheus-mdns = {
-        enable = true;
-        description = "Prometheus mDNS service discovery";
-        unitConfig = { Type = "simple"; };
-        # prometheus will warn if the scrape target file is missing, so ensure
-        # this service starts first.
-        before = [ "prometheus.service" ];
-        serviceConfig = {
-          ExecStart = ''
-            ${pkgs.prometheusMdns}/bin/prometheus-mdns-sd -out ${mdnsJson}
-          '';
-          Restart = "always";
-        };
-        wantedBy = [ "multi-user.target" ];
-      };
-    })
-
     #### VictoriaMetrics ####
     (mkIf cfg.observer.victoriametrics.enable {
+      # If the observer runs vmagent, it pushes to its own VictoriaMetrics
+      # directly, rather than through DNS and the reverse proxy.
+      profiles.observability.vmagent.remoteWriteUrl =
+        mkDefault "http://127.0.0.1:${toString vmPort}/api/v1/write";
       services.victoriametrics =
         let
           vmCfg = cfg.observer.victoriametrics;
           scrapeConfigFile = (pkgs.formats.yaml { }).generate "prom-scrape-config.yml" {
+            global = cfg.promscrape.defaultConfig;
             scrape_configs = config.services.prometheus.scrapeConfigs;
           };
         in
@@ -621,6 +542,9 @@ in
                 # Per the VictoriaMetrics docs, there can sometimes be data read
                 # corruption on ZFS when using the `mincore()` syscall:
                 # https://docs.victoriametrics.com/victoriametrics/troubleshooting/#filesystem-read-corruption-on-zfs
+                #
+                # TODO(eliza): mayhaps this ought to be enabled only when ZFS is
+                # in use...
                 "-fs.disableMincore"
               ]
               (mkIf (vmCfg.inMemoryDataFlushInterval != null) [
