@@ -35,7 +35,8 @@
     };
     observability = {
       enable = true;
-      snmp.enable = true;
+      # snmp.enable = true;
+      vmagent.enable = true;
     };
     # enable the correct perf tools for this kernel version
     perftools.enable = true;

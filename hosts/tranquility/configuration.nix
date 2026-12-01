@@ -39,6 +39,7 @@ with pkgs; with lib; {
       enable = true;
       # TODO(eliza): actually make snmp work
       snmp.enable = false;
+      vmagent.enable = true;
     };
     observability.observer = {
       enable = true;

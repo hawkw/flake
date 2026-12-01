@@ -87,6 +87,18 @@ in
         a remote write endpoint.
       '';
 
+      basicAuth.enable = mkOption {
+        type = bool;
+        default = true;
+        description = ''
+          Whether to use HTTP basic authentication when pushing samples to the
+          remote write endpoint.
+
+          This is disabled for the vmagent on the observer host, which can just
+          push samples on localhost.
+        '';
+      };
+
       remoteWriteUrl = mkOption {
         type = str;
         default = "https://${cfg.victoriametricsDomain}/api/v1/write";
@@ -188,6 +200,27 @@ in
         profiles.observability.promscrape.targets = scrapeTargets;
       }
 
+      # The HTTP basic auth password vmagent uses to push to the remote write
+      # endpoint. This is shared by all systems that use vmagent, and the
+      # reverse proxy config restricts this identity to only allow the write
+      # endpoint.
+      (
+        let
+          pushesWithAuth = cfg.enable && cfg.vmagent.enable && cfg.vmagent.basicAuth.enable;
+        in
+        mkIf (pushesWithAuth || (cfg.enable && cfg.observer.enable)) {
+          age.secrets.victoriametrics-vmagent-password = {
+            generator.script = "alnum";
+            # The system that actually runs the VictoriaMetrics server (and the
+            # reverse proxy in front of it) depends on the hash of this password
+            # for its reverse proxy config, but not on the secret itself. Thus,
+            # this secret is an intermediary if the system whose config is being
+            # evaluated does not actually use it when pushing metrics.
+            intermediary = !pushesWithAuth;
+          };
+        }
+      )
+
       (mkIf cfg.enable (mkMerge [
         #### OBSERVEE: default prometheus exporters ####
         {
@@ -232,7 +265,14 @@ in
         (mkIf cfg.vmagent.enable {
           services.vmagent = {
             enable = true;
-            remoteWrite.url = cfg.vmagent.remoteWriteUrl;
+            remoteWrite = {
+              url = cfg.vmagent.remoteWriteUrl;
+            } // optionalAttrs cfg.vmagent.basicAuth.enable {
+              basicAuthUsername = "vmagent";
+              # The basic auth password is passed to vmagent with a systemd
+              # `LoadCredential=`.
+              basicAuthPasswordFile = config.age.secrets.victoriametrics-vmagent-password.path;
+            };
             prometheusConfig.global = cfg.promscrape.defaultConfig;
             # Generate a list of scrape configs, with a job for each exporter
             # enabled on this host.

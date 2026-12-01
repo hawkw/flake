@@ -26,6 +26,7 @@ with pkgs; with lib; {
     zfs.enable = true;
     observability = {
       enable = true;
+      vmagent.enable = true;
     };
     nginx = {
       enable = true;

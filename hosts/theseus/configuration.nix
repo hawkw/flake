@@ -23,7 +23,10 @@ with lib; {
       gnome3.enable = true;
     };
     # vu-dials.enable = true;
-    observability.enable = true;
+    observability = {
+      enable = true;
+      vmagent.enable = true;
+    };
     arm-cross-dev.enable = true;
     nix-ld.enable = true;
     games.enable = true;

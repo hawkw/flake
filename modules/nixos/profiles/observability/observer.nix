@@ -41,12 +41,12 @@ let
   # depends on which observability services are enabled on this system.
   #
   # N.B. that in some cases, we must pass extra config to nginx (such as
-  # enabling websockets). Currently, caddy does everything we want out of the
-  # box, so there is no separate `caddyExtraConfig`...yet.
+  # enabling websockets), in `nginxExtraConfig`. `caddyExtraConfig` (default
+  # empty) is the Caddy equivalent.
   #
   # `accessLog` (default `true`) controls whether the proxy writes an access
   # log line for each request to the vhost.
-  proxiedVhosts = mapAttrs (_: v: { accessLog = true; } // removeAttrs v [ "enable" ]) (filterAttrs (_: v: v.enable) {
+  proxiedVhosts = mapAttrs (_: v: { accessLog = true; caddyExtraConfig = ""; } // removeAttrs v [ "enable" ]) (filterAttrs (_: v: v.enable) {
     ${vhostDomain} = {
       enable = cfg.observer.dashy.enable;
       port = config.services.docker-dashy.port;
@@ -87,7 +87,30 @@ let
       enable = cfg.observer.victoriametrics.enable;
       port = vmPort;
       redirects = { };
+      # nginx has no basic auth configured, so we assert that it is not
+      # configured to serve the VictoriaMetrics vhost.
+      # TODO(eliza): fix that maybe, except that i dgaf.
       nginxExtraConfig = "";
+      # The vmagent user may only push samples. Everything else (queries, the
+      # UI) requires the admin user.
+      caddyExtraConfig =
+        let
+          # Generate a file directive that reads the bcrypt hash of each secret
+          # from the corresponding agenix secret file when the config is loaded.
+          loadHash = secret: "{file.${config.age.secrets.${secret}.path}}";
+        in
+        ''
+          @push path /api/v1/write
+          basic_auth @push {
+            vmagent ${loadHash "victoriametrics-vmagent-password-hash"}
+            admin ${loadHash "victoriametrics-admin-password-hash"}
+          }
+
+          @notPush not path /api/v1/write
+          basic_auth @notPush {
+            admin ${loadHash "victoriametrics-admin-password-hash"}
+          }
+        '';
     };
     # the domain for Loki logs to be pushed to is configured separately, so that
     # it can also be used in the observed host alloy config.
@@ -515,8 +538,11 @@ in
     (mkIf cfg.observer.victoriametrics.enable {
       # If the observer runs vmagent, it pushes to its own VictoriaMetrics
       # directly, rather than through DNS and the reverse proxy.
-      profiles.observability.vmagent.remoteWriteUrl =
-        mkDefault "http://127.0.0.1:${toString vmPort}/api/v1/write";
+      profiles.observability.vmagent = {
+        remoteWriteUrl = mkDefault "http://127.0.0.1:${toString vmPort}/api/v1/write";
+        # Authentication is enforced by the reverse proxy, which this bypasses.
+        basicAuth.enable = mkDefault false;
+      };
       services.victoriametrics =
         let
           vmCfg = cfg.observer.victoriametrics;
@@ -708,6 +734,14 @@ in
     #### nginx reverse proxy ####
     # if nginx is enabled, configure it to serve the vhosts in `proxiedVhosts`.
     (mkIf config.services.nginx.enable {
+      assertions = [{
+        assertion = !cfg.observer.victoriametrics.enable;
+        message = ''
+          profiles.observability.observer: the VictoriaMetrics vhost is
+          configured to require basic authentication, which is only implemented
+          for Caddy.
+        '';
+      }];
       services.nginx.virtualHosts = mapAttrs
         (name: v: {
           forceSSL = true;
@@ -729,6 +763,9 @@ in
     #### caddy reverse proxy ####
     # if caddy is enabled, configure it to serve the vhosts in `proxiedVhosts`.
     (mkIf config.services.caddy.enable {
+      # N.B. that Caddy orders directives by type, so `basic_auth` in
+      # `caddyExtraConfig` always runs before `reverse_proxy`, regardless of the
+      # order in which they appear with the config.
       services.caddy.virtualHosts = mapAttrs
         (_: v: {
           useACMEHost = vhostDomain;
@@ -736,9 +773,43 @@ in
           logFormat = mkIf (!v.accessLog) null;
           extraConfig = concatStrings
             (mapAttrsToList (path: target: "redir ${path} ${target} permanent\n") v.redirects)
+          + v.caddyExtraConfig
           + "reverse_proxy 127.0.0.1:${toString v.port}\n";
         })
         proxiedVhosts;
+
+      # Basic auth credentials for the VictoriaMetrics vhost. The plaintext
+      # passwords are Agenix `intermediary` secrets, so they are never decrypted
+      # on this host. Instead, we generate derived secrets with their bcrypt
+      # hashes for use in the Caddy config. The admin password can be read
+      # with `agenix view`.
+      #
+      # N.B. that Caddy reads the hashes only when it loads its config. After
+      # regenerating a password, Caddy must be reloaded to use the new hash.
+      age.secrets = mkIf cfg.observer.victoriametrics.enable (
+        let
+          mkHash = password: {
+            owner = config.services.caddy.user;
+            generator = {
+              dependencies = [ config.age.secrets.${password} ];
+              # `caddy hash-password` reads the password from stdin (which
+              # keeps it out of argv), and prints a bcrypt hash.
+              script = { pkgs, lib, decrypt, deps, ... }: ''
+                ${decrypt} ${lib.escapeShellArg (head deps).file} \
+                  | ${pkgs.caddy}/bin/caddy hash-password
+              '';
+            };
+          };
+        in
+        {
+          victoriametrics-admin-password = {
+            generator.script = "passphrase";
+            intermediary = true;
+          };
+          victoriametrics-admin-password-hash = mkHash "victoriametrics-admin-password";
+          victoriametrics-vmagent-password-hash = mkHash "victoriametrics-vmagent-password";
+        }
+      );
     })
 
     #### Alloy: nginx log scraping ####
