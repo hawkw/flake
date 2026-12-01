@@ -255,7 +255,7 @@ in
           description = ''
             A map of URL paths to Grafana public dashboard URLs. A redirect
             for each path to the corresponding public dashboard URL will be
-            added to NGINX.'';
+            added to the reverse proxy configuration.'';
           default = { };
           example = {
             "eclss" = "5c87345de11549dca71df920f8de526d";
