@@ -140,6 +140,35 @@ let
       exec nc "$host" "$port"
     '';
   };
+
+  # Refuse to talk to servers that won't offer secure cryptographic algorithms.
+  cryptoSettings = {
+    KexAlgorithms = [
+      # Post-Quantum: https://www.openssh.org/pq.html
+      "mlkem768x25519-sha256"
+      "sntrup761x25519-sha512"
+    ];
+    Ciphers = [
+      "aes256-gcm@openssh.com"
+      "aes128-gcm@openssh.com"
+      # stream cipher alternative to aes256, proven to be resilient
+      # Very fast on basically anything
+      "chacha20-poly1305@openssh.com"
+      # industry standard, fast if you have AES-NI hardware
+      "aes256-ctr"
+      "aes192-ctr"
+      "aes128-ctr"
+    ];
+    Macs = [
+      # Combines the SHA-512 hash func with a secret key to create a MAC
+      "hmac-sha2-512-etm@openssh.com"
+      "hmac-sha2-256-etm@openssh.com"
+      "umac-128-etm@openssh.com"
+      "hmac-sha2-512"
+      "hmac-sha2-256"
+      "umac-128@openssh.com"
+    ];
+  };
 in
 with lib;
 {
@@ -326,7 +355,7 @@ with lib;
                 # `defaults.serverKeepalive.enable` option.
                 ServerAliveInterval = mkDefault 0;
                 ServerAliveCountMax = mkDefault 0;
-              };
+              } // cryptoSettings;
             };
         }
         (mkIf _1passwordAgent.enable {
