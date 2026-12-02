@@ -83,11 +83,6 @@ in
             # Post-Quantum: https://www.openssh.org/pq.html
             "mlkem768x25519-sha256"
             "sntrup761x25519-sha512"
-            "curve25519-sha256@libssh.org"
-            "ecdh-sha2-nistp521"
-            "ecdh-sha2-nistp384"
-            "ecdh-sha2-nistp256"
-            "diffie-hellman-group-exchange-sha256"
           ];
           Ciphers = [
             "aes256-gcm@openssh.com"
