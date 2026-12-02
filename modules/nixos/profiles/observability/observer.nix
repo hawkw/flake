@@ -572,6 +572,8 @@ in
                 # TODO(eliza): mayhaps this ought to be enabled only when ZFS is
                 # in use...
                 "-fs.disableMincore"
+                # Enable self-scraping to collect victoriametrics' own metrics.
+                "-selfScrapeInterval=${cfg.promscrape.interval}"
               ]
               (mkIf (vmCfg.inMemoryDataFlushInterval != null) [
                 "-inmemoryDataFlushInterval=${vmCfg.inMemoryDataFlushInterval}"
