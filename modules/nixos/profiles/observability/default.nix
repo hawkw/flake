@@ -228,7 +228,7 @@ in
             node = {
               enable = mkDefault true;
               enabledCollectors = [
-                "systemd "
+                # "systemd "
                 # "zfs"
               ];
               port = mkDefault 9002;
@@ -241,7 +241,7 @@ in
             #   openFirewall = mkDefault true;
             # };
             systemd = {
-              enable = mkDefault true;
+              enable = mkDefault false;
               inherit openFirewall listenAddress;
             };
 
