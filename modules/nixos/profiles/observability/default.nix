@@ -249,6 +249,16 @@ in
               enable = mkDefault true;
               inherit openFirewall listenAddress;
             };
+
+            fail2ban = mkIf config.services.fail2ban.enable {
+              enable = mkDefault true;
+              inherit openFirewall listenAddress;
+            };
+
+            zfs = {
+              enable = mkDefault config.profiles.zfs.enable;
+              inherit openFirewall listenAddress;
+            };
           };
         }
 
