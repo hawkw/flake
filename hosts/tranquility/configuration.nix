@@ -45,7 +45,7 @@ with pkgs; with lib; {
       enable = true;
       victoriametrics = {
         enable = true;
-        retentionPeriod = "31d";
+        retentionPeriod = "1y";
         # Fewer writes is probably good?
         inMemoryDataFlushInterval = "60s";
       };
