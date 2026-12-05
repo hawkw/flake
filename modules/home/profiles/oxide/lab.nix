@@ -110,6 +110,10 @@ with lib; {
           HostName = "%h.${engDomain}";
           User = "eliza";
           ForwardAgent = true;
+          # don't set ghostty's terminfo
+          SetEnv = {
+            TERM = "xterm-256color";
+          };
         };
 
         # if the Oxide VPN connection is *not* active, add a `ProxyJump` to
