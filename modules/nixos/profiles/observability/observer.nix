@@ -448,22 +448,22 @@ in
           # Exporters on hosts without vmagent.
           lanScrapeConfigs
           [
-            # eclss
-            {
-              job_name = "eclss";
-              static_configs = eclssScrapeTargets;
-              relabel_configs = [
-                {
-                  source_labels = [ "__address__" ];
-                  target_label = "address";
-                }
-                # {
-                #   "if" = ''{instance=~"clavius.*"}'';
-                #   target_label = "location";
-                #   replacement = "office";
-                # }
-              ];
-            }
+            # # eclss
+            # {
+            #   job_name = "eclss";
+            #   static_configs = eclssScrapeTargets;
+            #   relabel_configs = [
+            #     {
+            #       source_labels = [ "__address__" ];
+            #       target_label = "address";
+            #     }
+            #     # {
+            #     #   "if" = ''{instance=~"clavius.*"}'';
+            #     #   target_label = "location";
+            #     #   replacement = "office";
+            #     # }
+            #   ];
+            # }
             # Loki's own metrics.
             {
               job_name = "loki";

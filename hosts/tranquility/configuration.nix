@@ -82,7 +82,6 @@ with pkgs; with lib; {
     openFirewall = true;
   };
 
-
   # Cloudflare API token for ACME DNS-01 challenges (see `profiles.acme`).
   age.secrets.cloudflare-dns-token.rekeyFile =
     ../../secrets/cloudflare-dns-token.age;

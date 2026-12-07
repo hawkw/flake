@@ -18,7 +18,7 @@ with lib;
         gpio.enable = true;
         pi3.enable = true;
       };
-      observability.enable = true;
+      # observability.enable = true;
     };
 
     services.prometheus.exporters = {
