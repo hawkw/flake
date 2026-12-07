@@ -236,17 +236,12 @@ in
             };
             # there are permissions issues with the smartctl exporter that i
             # haven't figured out yet...
-            # smartctl = {
+            # smartctl = mkIf config.services.smartd.enable {
             #   enable = mkDefault true;
-            #   openFirewall = mkDefault true;
+            #   inherit openFirewall listenAddress;
             # };
             systemd = {
               enable = mkDefault false;
-              inherit openFirewall listenAddress;
-            };
-
-            postgres = mkIf config.services.postgresql.enable {
-              enable = mkDefault true;
               inherit openFirewall listenAddress;
             };
 
@@ -261,6 +256,22 @@ in
             };
           };
         }
+
+        (mkIf config.services.postgresql.enable (
+          let
+            user = "postgres-exporter";
+          in
+          {
+            services.prometheus.exporters.postgres = {
+              enable = mkDefault true;
+              inherit openFirewall listenAddress user;
+            };
+
+            services.postgresql.identMap = ''
+              postgres ${user} postgres
+            '';
+          }
+        ))
 
 
         ### OBSERVEE: snmpd ###
