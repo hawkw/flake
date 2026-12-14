@@ -14,7 +14,7 @@ let
     # sound-output-device-chooser
     # # zfs-status-monitor
     # POP!_OS shell tiling extensions for Gnome 3
-    pop-shell
+    snap-shell
     # dash-to-dock-for-cosmic
     # tailscale-status
   ];

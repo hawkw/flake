@@ -1,0 +1,13 @@
+diff --git a/src/extension.ts b/src/extension.ts
+index f34e865..f12d4db 100644
+--- a/src/extension.ts
++++ b/src/extension.ts
+@@ -556,7 +556,7 @@ export class Ext extends Ecs.System<ExtEvent> {
+             return true;
+         };
+ 
+-        const ipc = utils.async_process_ipc(['gjs', '--module', path]);
++        const ipc = utils.async_process_ipc([path]);
+ 
+         if (ipc) {
+             const generator = (stdout: any, res: any) => {
