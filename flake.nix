@@ -263,10 +263,17 @@
             ];
           };
 
-          checks = import ./modules/nixos/profiles/zfs/checks.nix {
+          checks = import ./modules/nixos/profiles/zfs/checks.nix
+            {
+              inherit pkgs;
+              inherit (inputs) nixpkgs disko disko-zfs;
+            }
+          # The age checks boot VMs with KVM, and are only wired up for
+          # x86_64-linux.
+          // pkgs.lib.optionalAttrs (system == "x86_64-linux") (import ./modules/nixos/profiles/age-checks.nix {
             inherit pkgs;
-            inherit (inputs) nixpkgs disko disko-zfs;
-          };
+            inherit (inputs) nixpkgs agenix agenix-rekey;
+          });
         };
 
         flake = {
