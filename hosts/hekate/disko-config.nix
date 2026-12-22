@@ -2,7 +2,6 @@ let
   rpool = "hekate-rpool";
   userDataset = "user";
   homeDataset = "${userDataset}/home";
-  zfs_fs = "zfs_fs";
   sn840ids = [ "A079DDAA" "A079E3F9" "A079E4D6" "A084A645" ];
   mkSn840 = (id: {
     name = "sn840-${id}";
@@ -26,218 +25,169 @@ let
   );
 in
 {
-  # Keep the declared datasets reconciled when applying this configuration.
-  disko.zfs.enable = true;
-
-  disko.devices =
+  disko.devices.disk =
+    let
+      sn840s = builtins.listToAttrs (map mkSn840 sn840ids);
+    in
     {
-      disk =
-        let
-          sn840s = builtins.listToAttrs (map mkSn840 sn840ids);
-        in
-        {
-          boot = {
-            type = "disk";
-            device = "/dev/disk/by-id/ata-Samsung_SSD_850_EVO_250GB_S3PZNF0JA28518H";
-            content = {
-              type = "gpt";
-              partitions = {
-                ESP = {
-                  label = "EFI";
-                  size = "1G";
-                  type = "EF00";
-                  content = {
-                    type = "filesystem";
-                    format = "vfat";
-                    mountpoint = "/boot";
-                    mountOptions = [ "umask=0077" "nofail" ];
-                  };
-                };
-              };
-            };
-          };
-        } // sn840s;
-      zpool =
-        let
-          localDataset = "local";
-          systemDataset = "system";
-          optAutosnapshot = "com.sun:auto-snapshot";
-          optSystemd = "org.openzfs.systemd";
-          # default options for encrypted datasets
-          optsCrypt =
-            {
-              encryption = "aes-256-gcm";
-              keyformat = "passphrase";
-              keylocation = "prompt";
-            };
-        in
-        {
-          ${rpool} = {
-            type = "zpool";
-            rootFsOptions = {
-              # Using "compression = on" instead of explicitly specifiying
-              # compression allows ZFS to pick the best one.
-              compression = "on";
-              # Nix doesn’t use atime, so atime=off on the /nix dataset is fine.
-              atime = "off";
-              acltype = "posixacl";
-              xattr = "sa";
-              mountpoint = "none";
-            };
-            options = {
-              ashift = "12";
-              autotrim = "on";
-            };
-            mode = {
-              topology = {
-                type = "topology";
-                vdev = [
-                  {
-                    mode = "mirror";
-                    members = [
-                      "sn840-A079DDAA"
-                      "sn840-A079E3F9"
-                    ];
-                  }
-                  {
-                    mode = "mirror";
-                    members = [
-                      "sn840-A079E4D6"
-                      "sn840-A084A645"
-                    ];
-                  }
-                ];
-              };
-            };
-            # Dataset layout based on https://grahamc.com/blog/nixos-on-zfs/
-            datasets = {
-              ${localDataset} = {
-                type = zfs_fs;
-                options = {
-                  mountpoint = "none";
-                  dnodesize = "auto";
-                };
-              };
-              "${localDataset}/nix" = {
-                type = zfs_fs;
-                mountpoint = "/nix";
-                options = {
-                  ${optAutosnapshot} = "false";
-                };
-              };
-              "${localDataset}/tmp" = {
-                type = zfs_fs;
-                mountpoint = "/tmp";
-                options = {
-                  ${optAutosnapshot} = "false";
-                };
-              };
-              "${localDataset}/root-cache" = {
-                type = zfs_fs;
-                mountpoint = "/root/.cache";
-                options = {
-                  ${optAutosnapshot} = "false";
-                };
-              };
-              "${localDataset}/reserved" = {
-                type = zfs_fs;
-                options = {
-                  mountpoint = "none";
-                  canmount = "off";
-                  refreservation = "50G";
-                  ${optAutosnapshot} = "false";
-                };
-              };
-              ${systemDataset} = {
-                type = zfs_fs;
-                options.mountpoint = "none";
-              };
-              "${systemDataset}/root" = {
-                type = zfs_fs;
-                mountpoint = "/";
-                options = {
-                  ${optAutosnapshot} = "true";
-                  dnodesize = "auto";
-                };
-                postCreateHook = "zfs list -t snapshot -H -o name | grep -E '^${rpool}/${systemDataset}/root@blank$' || zfs snapshot ${rpool}/${systemDataset}/root@blank";
-              };
-              "${systemDataset}/var" = {
-                type = zfs_fs;
-                mountpoint = "/var";
-                options = {
-                  # Disable autosnapshot for `/var`.
-                  ${optAutosnapshot} = "false";
-                  dnodesize = "auto";
-                };
-              };
-              "${systemDataset}/etc" = {
-                type = zfs_fs;
-                mountpoint = "/etc";
-                options = {
-                  # Disable autosnapshot for `/etc` --- this should all come
-                  # from the nix store!
-                  ${optAutosnapshot} = "false";
-                  dnodesize = "auto";
-                };
-              };
-              "${userDataset}" = {
-                type = zfs_fs;
-                options = {
-                  # Systemd should not mount encrypted datasets on boot.
-                  canmount = "off";
-                  "${optSystemd}:ignore" = "on";
-                  mountpoint = "none";
-                  dnodesize = "auto";
-                  # Snapshot all user datasets.
-                  ${optAutosnapshot} = "true";
-                };
-              };
-              "${homeDataset}" = {
-                type = zfs_fs;
-                options = {
-                  "${optSystemd}:ignore" = "on";
-                  # EXTREMELY IMPORTANT: This must be `options.mountpoint`,
-                  # rather than `mountpoint`! The `options.mountpoint` key ONLY
-                  # sets the ZFS mountpoint option, while `mountpoint` also
-                  # tells Disko to generate systemd mount units for the dataset
-                  # that will try to mount it on boot. Since we want it to be
-                  # mounted by PAM on login, we must set the mountpoint for ZFS
-                  # but we must *not* generate any other systemd mount
-                  # configuration.
-                  mountpoint = "/home";
-                  canmount = "noauto";
-                };
-              };
-              "${homeDataset}/eliza" = {
-                type = zfs_fs;
-                options = {
-                  # EXTREMELY IMPORTANT: This must be `options.mountpoint`,
-                  # rather than `mountpoint`! The `options.mountpoint` key ONLY
-                  # sets the ZFS mountpoint option, while `mountpoint` also
-                  # tells Disko to generate systemd mount units for the dataset
-                  # that will try to mount it on boot. Since we want it to be
-                  # mounted by PAM on login, we must set the mountpoint for ZFS
-                  # but we must *not* generate any other systemd mount
-                  # configuration.
-                  mountpoint = "/home/eliza";
-                  "${optSystemd}:ignore" = "on";
-                  canmount = "on";
-                } // optsCrypt;
-              };
-              "${homeDataset}/eliza/cache" = {
-                type = zfs_fs;
-                options = {
-                  # This child is mounted by PAM with its encrypted parent, so
-                  # do not generate a competing systemd mount unit.
-                  mountpoint = "/home/eliza/.cache";
-                  "${optSystemd}:ignore" = "on";
-                  canmount = "on";
-                  ${optAutosnapshot} = "false";
-                };
+      boot = {
+        type = "disk";
+        device = "/dev/disk/by-id/ata-Samsung_SSD_850_EVO_250GB_S3PZNF0JA28518H";
+        content = {
+          type = "gpt";
+          partitions = {
+            ESP = {
+              label = "EFI";
+              size = "1G";
+              type = "EF00";
+              content = {
+                type = "filesystem";
+                format = "vfat";
+                mountpoint = "/boot";
+                mountOptions = [ "umask=0077" "nofail" ];
               };
             };
           };
         };
+      };
+    } // sn840s;
+
+  profiles.zfs.pools.${rpool} =
+    let
+      localDataset = "local";
+      systemDataset = "system";
+      optSystemd = "org.openzfs.systemd";
+    in
+    {
+      disko = {
+        type = "zpool";
+        options = {
+          ashift = "12";
+          autotrim = "on";
+        };
+        mode = {
+          topology = {
+            type = "topology";
+            vdev = [
+              {
+                mode = "mirror";
+                members = [
+                  "sn840-A079DDAA"
+                  "sn840-A079E3F9"
+                ];
+              }
+              {
+                mode = "mirror";
+                members = [
+                  "sn840-A079E4D6"
+                  "sn840-A084A645"
+                ];
+              }
+            ];
+          };
+        };
+      };
+      properties = {
+        # Using "compression = on" instead of explicitly specifiying
+        # compression allows ZFS to pick the best one.
+        compression = "on";
+        # Nix doesn’t use atime, so atime=off on the /nix dataset is fine.
+        atime = false;
+        acltype = "posixacl";
+        xattr = "sa";
+        mountpoint = "none";
+      };
+      # Dataset layout based on https://grahamc.com/blog/nixos-on-zfs/
+      datasets = {
+        ${localDataset}.properties = {
+          mountpoint = "none";
+          dnodesize = "auto";
+        };
+        "${localDataset}/nix".properties = {
+          mountpoint = "/nix";
+          autoSnapshot = false;
+        };
+        "${localDataset}/tmp".properties = {
+          mountpoint = "/tmp";
+          autoSnapshot = false;
+        };
+        "${localDataset}/root-cache".properties = {
+          mountpoint = "/root/.cache";
+          autoSnapshot = false;
+        };
+        "${localDataset}/reserved".properties = {
+          mountpoint = "none";
+          canmount = "off";
+          refreservation = "50G";
+          autoSnapshot = false;
+        };
+        ${systemDataset}.properties.mountpoint = "none";
+        "${systemDataset}/root" = {
+          properties = {
+            mountpoint = "/";
+            autoSnapshot = true;
+            dnodesize = "auto";
+          };
+          disko.postCreateHook = "zfs list -t snapshot -H -o name | grep -E '^${rpool}/${systemDataset}/root@blank$' || zfs snapshot ${rpool}/${systemDataset}/root@blank";
+        };
+        "${systemDataset}/var".properties = {
+          mountpoint = "/var";
+          # Disable autosnapshot for `/var`.
+          autoSnapshot = false;
+          dnodesize = "auto";
+        };
+        "${systemDataset}/etc".properties = {
+          mountpoint = "/etc";
+          # Disable autosnapshot for `/etc` --- this should all come
+          # from the nix store!
+          autoSnapshot = false;
+          dnodesize = "auto";
+        };
+        ${userDataset}.properties = {
+          # Systemd should not mount encrypted datasets on boot.
+          canmount = "off";
+          "${optSystemd}:ignore" = "on";
+          mountpoint = "none";
+          dnodesize = "auto";
+          # Snapshot all user datasets.
+          autoSnapshot = true;
+        };
+        # The home datasets are mounted by `pam_zfs_key` at login (see
+        # `security.pam.zfs` below), not at boot, so they are
+        # `mountedBy = "explicit"`. That implies `canmount=noauto` and
+        # `org.openzfs.systemd:ignore=on` unless `canmount` is declared.
+        ${homeDataset} = {
+          mountedBy = "explicit";
+          properties.mountpoint = "/home";
+        };
+        "${homeDataset}/eliza" = {
+          mountedBy = "explicit";
+          # Unlocked with the login passphrase by `pam_zfs_key`, rather than in
+          # the initrd. `external` makes the datasets module leave its key alone
+          # and refuse to let disko-zfs create it unencrypted. Disko still
+          # creates it with `keylocation=prompt` at install time.
+          encryption = {
+            external = true;
+            keyFormat = "passphrase";
+          };
+          properties = {
+            mountpoint = "/home/eliza";
+            # `canmount=on` allows `pam_zfs_key` to mount the dataset at login,
+            # while `zfs mount -a` at boot skips it, since its key isn't loaded
+            # yet.
+            canmount = "on";
+          };
+        };
+        "${homeDataset}/eliza/cache" = {
+          # This child is mounted by PAM with its encrypted parent.
+          mountedBy = "explicit";
+          properties = {
+            mountpoint = "/home/eliza/.cache";
+            canmount = "on";
+            autoSnapshot = false;
+          };
+        };
+      };
     };
 
   # Unlock user datasets on user login, rather than on boot..
