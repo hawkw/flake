@@ -54,8 +54,9 @@ in
 
   profiles.zfs.pools.${rpool} =
     let
-      localDataset = "local";
-      systemDataset = "system";
+      cryptDataset = "crypt";
+      localDataset = "${cryptDataset}/local";
+      systemDataset = "${cryptDataset}/system";
       optSystemd = "org.openzfs.systemd";
     in
     {
@@ -99,20 +100,41 @@ in
       };
       # Dataset layout based on https://grahamc.com/blog/nixos-on-zfs/
       datasets = {
+        ${cryptDataset} = {
+          # This dataset is unlocked in the initrd, by clevis/passphrase entry.
+          encryption = {
+            external = true;
+            keyFormat = "passphrase";
+          };
+          properties = {
+            mountpoint = "none";
+            dnodesize = "auto";
+          };
+        };
         ${localDataset}.properties = {
           mountpoint = "none";
           dnodesize = "auto";
         };
+        # `canmount = "on"` (the ZFS default) is declared explicitly on the
+        # mounted system datasets here, because they were received
+        # `canmount=noauto` set temporarily while migrating to an encrypted root
+        # pool. Unfortunately, `canmount` cannot be inherited without
+        # re-mounting the dataset, so explicitly declaring `canmount=on` rather
+        # than letting it be set by default stops disko-zfs from logging a
+        # warning at every boot because it can't inherit it. Sigh.
         "${localDataset}/nix".properties = {
           mountpoint = "/nix";
+          canmount = "on";
           autoSnapshot = false;
         };
         "${localDataset}/tmp".properties = {
           mountpoint = "/tmp";
+          canmount = "on";
           autoSnapshot = false;
         };
         "${localDataset}/root-cache".properties = {
           mountpoint = "/root/.cache";
+          canmount = "on";
           autoSnapshot = false;
         };
         "${localDataset}/reserved".properties = {
@@ -125,6 +147,7 @@ in
         "${systemDataset}/root" = {
           properties = {
             mountpoint = "/";
+            canmount = "on";
             autoSnapshot = true;
             dnodesize = "auto";
           };
@@ -132,12 +155,14 @@ in
         };
         "${systemDataset}/var".properties = {
           mountpoint = "/var";
+          canmount = "on";
           # Disable autosnapshot for `/var`.
           autoSnapshot = false;
           dnodesize = "auto";
         };
         "${systemDataset}/etc".properties = {
           mountpoint = "/etc";
+          canmount = "on";
           # Disable autosnapshot for `/etc` --- this should all come
           # from the nix store!
           autoSnapshot = false;

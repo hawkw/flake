@@ -117,8 +117,7 @@
     };
 
     initrd.supportedFilesystems = [ "zfs" ];
-    # Root zpool is not encrypted.
-    zfs.requestEncryptionCredentials = false;
+    zfs.requestEncryptionCredentials = [ "hekate-rpool/crypt" ];
     # Force-import the root pool at boot (`zpool import -f`). This is fine to do
     # for the root zpool, as it is not shared over the network.
     zfs.forceImportRoot = false;
