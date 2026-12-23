@@ -3,7 +3,9 @@
 let
   # Names of ZFS storage pools and datasets.
   moonpool = "moonpool";
+  rpool = "tranquility-rpool";
   datasetNames = rec {
+    crypt = "crypt";
     services = "services";
     immich = "${services}/immich";
     immichThumbs = "${immich}/thumbs";
@@ -19,15 +21,10 @@ with pkgs; with lib; {
 
   imports = [ ./hardware-configuration.nix ./disko-config.nix ];
 
-  # agenix-rekey host identity (sealed in the TPM using
-  # `profiles.age.tpmHostIdentity`)
-  age.rekey.hostPubkey = "age1tpm1qd2z32tv4z7nz47hjnalx2e5z3yu7rgc8ltqjusnlaka4hcz0jaqcr9hqvy";
+  age.rekey.hostPubkey = builtins.readFile ./age-host-identity-pq.pub;
 
   profiles = {
-    age.hostIdentity = {
-      kind = "pq-file";
-      legacyTpm.keep = true;
-    };
+    age.hostIdentity.kind = "pq-file";
     hardened = {
       enable = true;
       kernel.enable = true;
@@ -163,28 +160,6 @@ with pkgs; with lib; {
     };
 
     initrd.supportedFilesystems = [ "zfs" ];
-    # systemd-based initrd is required for clevis TPM unlocking and for
-    # lanzaboote's extraEfiSysMountPoints.
-    initrd.systemd = {
-      # Allow a root rescue shell in the initrd emergency target. Without this,
-      # a failed pool import (or any stage-1 failure) drops to emergency mode
-      # with root locked, which strands a headless box. It's just for
-      # debugging, and for manually unlocking the pool if necessary.
-      #
-      # This shell is reached before the pool is unlocked, so it doesn't expose
-      # any decrypted data. However, it does have the same TPM access as the
-      # clevis unlock, so it could `clevis decrypt` the initrd's JWE itself.
-      # This is still the case after binding the JWE to PCR 7 (see README),
-      # because the initrd sees the same Secure Boot state. Therefore, anyone
-      # at the console who can cause a stage-1 failure could recover the
-      # passphrase.
-      #
-      # TODO(eliza): before relying on the PCR 7 binding, set this to a hashed
-      # root password instead of `true` (the option accepts one). Note that the
-      # hash is stored in the unencrypted initrd, so the password must be strong
-      # enough to resist offline cracking.
-      emergencyAccess = true;
-    };
     # Unattended unlock of the root pool's encryption root from the TPM via
     # clevis. The JWE seals the ZFS passphrase against *this machine's* TPM
     # (empty policy, no PCR binding), so it survives kernel/firmware updates and
@@ -199,11 +174,30 @@ with pkgs; with lib; {
     # before the secret exists, which is necessary for installation.
     initrd.clevis = lib.mkIf (builtins.pathExists ./tranquility-rpool-crypt.jwe) {
       enable = true;
-      devices."tranquility-rpool/crypt".secretFile = ./tranquility-rpool-crypt.jwe;
+      devices."${rpool}/${datasetNames.crypt}".secretFile = ./tranquility-rpool-crypt.jwe;
+    };
+    # systemd-based initrd is required for clevis TPM unlocking and for
+    # lanzaboote's extraEfiSysMountPoints.
+    initrd.systemd = {
+      # Enable a root rescue shell in the initrd emergency target, so that a
+      # failed zpool input can be manually debugged or unlocked. This shell is
+      # reached before unlocking the root zpool, so it doesn't directly expose
+      # encrypted data, but it does have TPM access, so it could `clevis
+      # decrypt` the JWE to unlock the root zpool. Therefore, we set a hashed
+      # root password for the emergency shell.
+      emergencyAccess = "$y$jFT$6RPqJcn5DDpdFlFl3fiak/$hhMnfNBHlV04JwlK7kDQ2KBse06ItSAvc733R5CcSt2";
+      # `clevis-decrypt-tpm2` will run `tpm2_startauthsession` and
+      # `tpm2_policypcr` in order to unseal a JWE that's bound to one or more TPM
+      # PCRs. The NixOS clevis module doesn't include these by default
+      # (NixOS/nixpkgs#597540).
+      storePaths = [
+        "${pkgs.tpm2-tools}/bin/tpm2_startauthsession"
+        "${pkgs.tpm2-tools}/bin/tpm2_policypcr"
+      ];
     };
     # Request ZFS encryption credentials for the root pool's encryption root at
     # boot (satisfied unattended by clevis, above).
-    zfs.requestEncryptionCredentials = [ "tranquility-rpool/crypt" ];
+    zfs.requestEncryptionCredentials = [ "${rpool}/${datasetNames.crypt}" ];
     # Force-import the root pool at boot (`zpool import -f`). This is fine to do
     # for the root zpool, as it is not shared over the network.
     zfs.forceImportRoot = true;
@@ -255,7 +249,7 @@ with pkgs; with lib; {
   # Per-encryption-root passphrases for the `moonpool` data pool. These are
   # generated using an agenix random-word generator, stored encrypted to the
   # agenix master identity in `secrets/generated/`, and rekeyed for this host's
-  # TPM-sealed identity into `secrets/rekeyed/tranquility/`. These keys are read
+  # identity into `secrets/rekeyed/tranquility/`. These keys are read
   # by the `zfs-datasets-moonpool` oneshot to unlock the datasets unattended.
   #
   # `keyformat=passphrase` also means any of these can be unlocked by hand on
