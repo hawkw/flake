@@ -130,7 +130,7 @@ passphrase in shell history.
 
 The resulting `.jwe` is decryptable **only by this host's TPM**, so it can be
 committed to the repo. This is the same trust model as the TPM-backed SSH host
-key and agenix secrets. 
+key.
 
 Then, rebuild to activate unattended unlock:
 
@@ -197,62 +197,63 @@ sbctl verify                             # all ESP artifacts should be signed
 > blocked option ROM would not stop boot, but leaving the Microsoft keys
 > enrolled avoids surprises. Do **not** set `allowBrickingMyMachine`.
 
-### 6. Provision the TPM-sealed agenix identity
+### 6. Provision the agenix host identity
 
 This host's SSH host key lives in the TPM (`services.ssh-tpm-hostkeys`) and
-**cannot** be used by age to decrypt secrets, so agenix uses its own TPM-sealed
-*age* identity (via `age-plugin-tpm`). This is independent of the clevis disk
-key, and is enabled by `profiles.age.tpmHostIdentity.enable = true` in
-`configuration.nix`.
+**cannot** be used by age to decrypt secrets, so agenix uses its own *age*
+identity: a post-quantum (ML-KEM-768 + X25519) identity in
+`/etc/age/host-identity-pq.txt`, selected by
+`profiles.age.hostIdentity.kind = "pq-file"` in `configuration.nix`. The
+file is plaintext (root, mode 0600). At rest, it is protected by the
+encrypted root pool, whose key clevis unseals from the TPM (step 3).
 
-> [!IMPORTANT]
-> The host identity for `agenix` is permanently bound to the TPM. If the
-> TPM/motherboard is replaced, regenerate the `age` identity, update
-> `hostPubkey`, and `agenix rekey` again. Nothing is permanently lost because
-> secrets are always recoverable from the 1Password master identity.
-
-With `profiles.age.tpmHostIdentity` enabled, the `age-host-identity.service`
-systemd unit generates `/etc/age/host-identity.txt` automatically on first boot
-if the host does not already have one (it is sealed to this machine's TPM, with
-no PIN, so decryption stays unattended). You only need to read back its
-recipient.
-
-If you want to generate it by hand instead (e.g. before the first rebuild has
-brought the service in), the equivalent is:
+The `age-host-identity.service` systemd unit generates the identity on
+first boot if the host does not already have one, and writes its recipient
+to `/etc/age/host-identity-pq.pub` (and to its journal). If you want to
+generate it by hand instead, the equivalent is:
 
 ```console
 sudo install -d -m 0700 /etc/age
-sudo age-plugin-tpm --generate -o /etc/age/host-identity.txt
-sudo chmod 0600 /etc/age/host-identity.txt
+sudo age-keygen -pq -o /etc/age/host-identity-pq.txt
+sudo chmod 0600 /etc/age/host-identity-pq.txt
+sudo age-keygen -y -o /etc/age/host-identity-pq.pub /etc/age/host-identity-pq.txt
 ```
 
-Read back the recipient with `--tpm-recipient` and put it into
-`configuration.nix` as `age.rekey.hostPubkey`, replacing the
-`age1tpm1qREPLACE_ME` placeholder (the service also prints it to its journal):
+Read back the recipient, and put it into `configuration.nix` as
+`age.rekey.hostPubkey`:
 
 ```console
-age-plugin-tpm -y /etc/age/host-identity.txt --tpm-recipient   # prints: age1tpm1…
+cat /etc/age/host-identity-pq.pub   # prints: age1pq1…
 ```
-
-> [!IMPORTANT]
-> Using `--tpm-recipient` is necessary to ensure that `age-plugin-tpm` uses the
-> `age1tpm1` prefix rather than `age1tag1` (the prefix for its newer `p256tag`
-> recipient). If the recipient is `age1tag1`, then `agenix rekey` will get
-> confused because it expects the prefix to include the actual name of the age
-> plugin to use, which makes it sad when there is no `age-plugin-tag` on the
-> path.
 
 Then, from your admin machine, re-encrypt this host's secrets to the new
 recipient and rebuild:
 
 ```console
-agenix rekey            # or your usual agenix-rekey invocation (e.g. `nix run .#rekey`)
+agenix rekey -a
 nixos-rebuild switch --flake '.#tranquility'
 ```
 
 > [!NOTE]
-> Until the `age` identity exists and `hostPubkey` is set, secret-dependent 
+> Until the `age` identity exists and `hostPubkey` is set, secret-dependent
 > services will fail to start, but the system still boots.
+
+> [!IMPORTANT]
+> **Migration in progress.** tranquility used to decrypt with a TPM-sealed
+> `age-plugin-tpm` identity (`/etc/age/host-identity.txt`, recipient
+> `age1tpm1…`), which does not build against age 1.4. Its secrets are still
+> encrypted to that recipient, so `configuration.nix` sets
+> `profiles.age.hostIdentity.legacyTpm.keep = true`, which keeps the old
+> identity decrypting them while the new one takes over. To finish:
+>
+> 1. Deploy. `age-host-identity.service` generates the new identity.
+> 2. Set `age.rekey.hostPubkey` to the recipient above, run
+>    `agenix rekey -a`, and deploy.
+> 3. Remove `legacyTpm.keep`, deploy, and then
+>    `sudo rm /etc/age/host-identity.txt`.
+>
+> [`docs/tpm-host-identity.md`](../../docs/tpm-host-identity.md) describes
+> this, and what each host's identity is bound to.
 
 ### Optional: verifying boot redundancy
 
@@ -504,9 +505,10 @@ random words), decrypted unattended at boot via this host's TPM-sealed identity.
 
    At boot, agenix decrypts the passphrases in the `initrd`. With systemd
    in stage 1, NixOS runs the activation script in stage 1, before switch-root.
-   To confirm that `age-plugin-tpm` works in the `initrd`, check the system
-   journal for Agenix "decrypting" lines prior to "switching root", with no
-   errors:
+   To confirm that agenix can decrypt in the `initrd` (including with
+   `age-plugin-tpm`, while `legacyTpm.keep` is set; see step 6), check the
+   system journal for Agenix "decrypting" lines prior to "switching root",
+   with no errors:
 
    ```console
    journalctl -b -o short-monotonic | grep -E 'agenix|Switching root'

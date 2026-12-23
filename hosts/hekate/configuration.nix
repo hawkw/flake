@@ -9,7 +9,10 @@
   profiles = {
     age = {
       enable = true;
-      tpmHostIdentity.enable = true;
+      hostIdentity = {
+        kind = "pq-file";
+        legacyTpm.keep = true;
+      };
     };
     docs.enable = true;
     server = {

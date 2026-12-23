@@ -24,7 +24,10 @@ with pkgs; with lib; {
   age.rekey.hostPubkey = "age1tpm1qd2z32tv4z7nz47hjnalx2e5z3yu7rgc8ltqjusnlaka4hcz0jaqcr9hqvy";
 
   profiles = {
-    age.tpmHostIdentity.enable = true;
+    age.hostIdentity = {
+      kind = "pq-file";
+      legacyTpm.keep = true;
+    };
     hardened = {
       enable = true;
       kernel.enable = true;

@@ -1,8 +1,6 @@
 { config, pkgs, lib, ... }:
 let
   cfg = config.profiles.age;
-  # Where the post-quantum host identity kinds write the identity's recipient.
-  pqPubPath = "/etc/age/host-identity.pub";
 in
 with lib;
 {
@@ -27,88 +25,7 @@ with lib;
           it is generated you must read back its recipient and set it as
           `age.rekey.hostPubkey`, then `agenix rekey` and rebuild. The recipient
           cannot be derived at evaluation time because the key is sealed to the
-          running host's TPM.
-
-          Enabling this selects `profiles.age.hostIdentity.kind = "tpm-p256"`.'';
-      };
-
-      hostIdentity = {
-        kind = mkOption {
-          type = types.enum [ "ssh" "tpm-p256" "pq-file" "pq-tpm" ];
-          default = if cfg.tpmHostIdentity.enable then "tpm-p256" else "ssh";
-          defaultText = literalExpression
-            ''if config.profiles.age.tpmHostIdentity.enable then "tpm-p256" else "ssh"'';
-          description = ''
-            The kind of age identity this host decrypts its agenix secrets with.
-
-            - `"ssh"`: the host's SSH host keys, which agenix uses by default
-              when OpenSSH is enabled. This profile configures nothing.
-            - `"tpm-p256"`: a P-256 identity that never leaves the TPM, used
-              through `age-plugin-tpm`. See
-              {option}`profiles.age.tpmHostIdentity.enable`.
-            - `"pq-file"`: a post-quantum hybrid ML-KEM-768 + X25519 native age
-              identity (`age-keygen -pq`), stored unencrypted (mode 0600) at
-              `/etc/age/host-identity.txt`. This protects the encrypted secrets
-              in the repository against "harvest now, decrypt later" attacks,
-              but not against anyone who can read the host's root file system.
-            - `"pq-tpm"`: the same kind of post-quantum identity, encrypted
-              with `systemd-creds` to this host's TPM and bound to the PCRs in
-              {option}`profiles.age.hostIdentity.tpm.pcrs`. It is stored as the
-              encrypted system credential
-              `/etc/credstore.encrypted/age-host-identity`, which systemd
-              decrypts into `agenix-install-secrets.service`'s credentials
-              directory (on tmpfs) each time that unit starts. The plaintext
-              identity is never written to disk, but unlike `"tpm-p256"` it
-              is in memory while agenix runs. This requires agenix's
-              systemd-service mode, so `systemd.sysusers.enable` or
-              `services.userborn.enable` must be `true`.
-
-            For every kind except `"ssh"`, the `age-host-identity` systemd
-            service generates the identity on first boot, if it does not
-            already exist: a TPM-bound key can only be created on the target,
-            and no private key should pass through the Nix store. For the
-            post-quantum kinds, the service also writes the recipient
-            (`age1pq1...`) to `/etc/age/host-identity.pub` and prints it to
-            the journal. Set it as `age.rekey.hostPubkey`, run
-            `agenix rekey`, and redeploy. Until then, services that need
-            secrets fail to start, but the host still boots.
-          '';
-        };
-
-        tpm.pcrs = mkOption {
-          type = types.listOf (types.ints.between 0 23);
-          default = [ 7 ];
-          example = [ ];
-          description = ''
-            The TPM PCRs that a `"pq-tpm"` host identity is bound to (the
-            `--tpm2-pcrs=` argument to `systemd-creds encrypt`). The TPM only
-            unseals the identity while these PCRs have the values they had
-            when it was generated. An empty list binds the identity to this
-            TPM without any PCR policy.
-
-            The PCR values are captured when the identity is generated.
-            Changing this option does not affect an existing identity; to
-            apply it, regenerate the identity as described below.
-
-            PCR 7 records the Secure Boot policy: whether Secure Boot is
-            enabled, and the PK, KEK, db, and dbx contents. Binding to it is
-            only meaningful when Secure Boot is enforced. Without Secure
-            Boot, any operating system booted on this machine sees the same
-            PCR 7 value, and can unseal the identity.
-
-            When a bound PCR changes, for example after a firmware or dbx
-            update, or a change to the Secure Boot keys or enforcement, the
-            TPM refuses to unseal the identity and agenix can no longer
-            decrypt this host's secrets. To recover:
-
-            1. Delete `/etc/credstore.encrypted/age-host-identity` and run
-               `systemctl restart age-host-identity.service` (or reboot) to
-               generate a new identity bound to the current PCR values.
-            2. Set `age.rekey.hostPubkey` to the new recipient from
-               `/etc/age/host-identity.pub`.
-            3. Run `agenix rekey`, and redeploy.
-          '';
-        };
+          running host's TPM.'';
       };
     };
 
@@ -116,7 +33,7 @@ with lib;
     mkMerge [
       {
         environment.systemPackages = with pkgs;
-          [ rage age-plugin-tpm ];
+          [ rage ] ++ optional needsTpmPlugin age-plugin-tpm;
         age.rekey = {
           # The path to the master identity used for decryption. See the
           # option's description for more information.
@@ -138,9 +55,20 @@ with lib;
           generatedSecretsDir = ../../.. + "/secrets/generated";
           # 1Password's plugins (`age-plugin-1p` + `_1password-cli`) are added
           # conditionally below, only on hosts where 1Password is enabled.
-          agePlugins = with pkgs; [
-            age-plugin-tpm
-          ];
+          #
+          # `age-plugin-tpm` is only here on hosts that still decrypt with a
+          # "tpm-p256" identity. `agenix rekey` encrypts with one wrapper whose
+          # PATH holds the union of every host's `agePlugins`, and it needs
+          # this plugin to encrypt to an `age1tpm1` recipient (encryption is
+          # pure software, so it needs no TPM on the rekeying machine). The
+          # `age1tpm1` assertion below guarantees that any host whose
+          # `hostPubkey` is such a recipient has `needsTpmPlugin` set, so the
+          # union contains the plugin for as long as any host needs it.
+          #
+          # This assignment also replaces agenix-rekey's default
+          # (`age-plugin-yubikey`), which ./yubikey.nix adds back below where
+          # it is used.
+          agePlugins = optional needsTpmPlugin pkgs.age-plugin-tpm;
         };
 
         # The agenix activation script decrypts secrets with a minimal PATH that
@@ -158,19 +86,8 @@ with lib;
           '';
         });
       }
-      {
-        assertions = [
-          {
-            assertion = cfg.tpmHostIdentity.enable -> cfg.hostIdentity.kind == "tpm-p256";
-            message = ''
-              `profiles.age.tpmHostIdentity.enable` selects the "tpm-p256" host identity, but
-              `profiles.age.hostIdentity.kind` is set to "${cfg.hostIdentity.kind}". Remove one of the two settings.
-            '';
-          }
-        ];
-      }
       # TPM-sealed *age* host identity.
-      (mkIf (cfg.hostIdentity.kind == "tpm-p256") (
+      (mkIf cfg.tpmHostIdentity.enable (
         let hostidPath = "/etc/age/host-identity.txt"; in {
           assertions = [
             {
@@ -229,168 +146,6 @@ with lib;
               # rather than age1tag1; agenix-rekey resolves the plugin from the
               # prefix and there is no age-plugin-tag binary.
               age-plugin-tpm -y "$HOST_ID_PATH" --tpm-recipient
-            '';
-          };
-        }
-      ))
-      # Post-quantum age host identity in a plain file.
-      (mkIf (cfg.hostIdentity.kind == "pq-file") (
-        let hostidPath = "/etc/age/host-identity.txt"; in {
-          age.identityPaths = [ hostidPath ];
-
-          # Generate the identity on first boot. The `tpm-p256` unit above
-          # explains the `ConditionPathExists` guard and the `/etc` mount
-          # binding. The identity is generated under a temporary name and moved
-          # into place last, so that the guard only stops this unit from running
-          # again once the recipient has also been written.
-          systemd.services.age-host-identity = {
-            description = "Generate the post-quantum age host identity";
-            wantedBy = [ "multi-user.target" ];
-            unitConfig = {
-              ConditionPathExists = "!${hostidPath}";
-              RequiresMountsFor = "/etc";
-            };
-            path = [ pkgs.age ];
-            serviceConfig = {
-              Type = "oneshot";
-              RemainAfterExit = true;
-              UMask = "0077";
-            };
-            script = ''
-              HOST_ID_PATH=${escapeShellArg hostidPath}
-              PUB_PATH=${escapeShellArg pqPubPath}
-              install -d -m 0700 /etc/age
-              rm -f "$HOST_ID_PATH.tmp" "$PUB_PATH.tmp"
-              age-keygen -pq -o "$HOST_ID_PATH.tmp"
-              age-keygen -y -o "$PUB_PATH.tmp" "$HOST_ID_PATH.tmp"
-              chmod 0644 "$PUB_PATH.tmp"
-              mv "$PUB_PATH.tmp" "$PUB_PATH"
-              chmod 0600 "$HOST_ID_PATH.tmp"
-              mv "$HOST_ID_PATH.tmp" "$HOST_ID_PATH"
-              echo "generated a new post-quantum age identity at $HOST_ID_PATH"
-              echo "its recipient (also written to $PUB_PATH) is:"
-              cat "$PUB_PATH"
-            '';
-          };
-        }
-      ))
-      # Post-quantum age host identity, sealed to the TPM as a systemd
-      # credential.
-      (mkIf (cfg.hostIdentity.kind == "pq-tpm") (
-        let
-          credName = "age-host-identity";
-          credstoreDir = "/etc/credstore.encrypted";
-          credPath = "${credstoreDir}/${credName}";
-          pcrs = concatMapStringsSep "+" toString cfg.hostIdentity.tpm.pcrs;
-        in
-        {
-          assertions = [
-            {
-              assertion = config.systemd.sysusers.enable || config.services.userborn.enable;
-              message = ''
-                profiles.age.hostIdentity.kind = "pq-tpm" requires `services.userborn.enable = true`
-                (which works with `users.mutableUsers = true`) or `systemd.sysusers.enable = true`.
-                Otherwise, agenix decrypts secrets in an activation script instead of in
-                `agenix-install-secrets.service`, and systemd has no unit to pass the TPM-sealed
-                identity credential to.
-              '';
-            }
-            {
-              assertion = config.boot.initrd.systemd.tpm2.enable;
-              message = ''
-                profiles.age.hostIdentity.kind = "pq-tpm" requires `boot.initrd.systemd.tpm2.enable = true`.
-                `agenix-install-secrets.service` runs before stage 2 udev, so the initrd has to load the
-                TPM driver for systemd to be able to unseal the host identity credential.
-              '';
-            }
-          ];
-
-          # systemd unseals the credential into the unit's credentials directory
-          # when it starts the unit. agenix interpolates `age.identityPaths` into
-          # its script at evaluation time, so this has to be the literal path
-          # that systemd documents for system services, rather than
-          # `$CREDENTIALS_DIRECTORY`.
-          age.identityPaths = [ "/run/credentials/agenix-install-secrets.service/${credName}" ];
-
-          # This unit only exists in agenix's systemd-service mode, which the
-          # first assertion above requires.
-          #
-          # `ImportCredential=` skips a credential that is missing or cannot be
-          # unsealed (systemd logs a warning, and agenix then warns that it has
-          # no readable identity), whereas `LoadCredentialEncrypted=` fails the
-          # unit. The credential is missing whenever this unit runs before
-          # `age-host-identity` has generated it: on first boot, and during the
-          # `switch-to-configuration` that first enables this kind. Failing the
-          # unit there would fail the switch, and make deploy-rs roll back the
-          # deployment that is supposed to create the identity. Either way, the
-          # consequence is the same: no secrets are decrypted, and the services
-          # that need them fail.
-          #
-          # `ImportCredential=` prefers credentials that the service manager
-          # itself received (from a hypervisor, the initrd, or the kernel
-          # command line), and `/etc/credstore`, over the encrypted credential
-          # store. Another credential with this name could therefore replace
-          # the identity, but it could not decrypt secrets encrypted to this
-          # host's recipient.
-          #
-          # This unit must NOT be ordered after `tpm2.target`. That target is
-          # ordered after the TPM's device units, which only appear once stage 2
-          # `systemd-udevd` has started, and udevd is ordered after
-          # `systemd-sysusers.service` (which userborn aliases), which this unit
-          # is ordered before. There is no ordering cycle for systemd to break:
-          # the device jobs just wait for their 90 second timeout on every
-          # boot. Instead, the initrd loads the TPM driver (see the second
-          # assertion above), so the TPM's device node already exists when
-          # systemd starts this unit.
-          systemd.services.agenix-install-secrets = {
-            unitConfig.RequiresMountsFor = credstoreDir;
-            serviceConfig.ImportCredential = credName;
-          };
-
-          # Generate the identity on first boot. The `tpm-p256` unit above
-          # explains the `ConditionPathExists` guard and the `/etc` mount
-          # binding.
-          #
-          # The plaintext identity only ever passes through pipes, so it is
-          # never written to any file system. `systemd-creds` seals it to the
-          # TPM with the current values of the configured PCRs. Then the unit
-          # unseals the new credential once, which checks that the TPM releases
-          # it, and derives the recipient from what it releases. The credential
-          # is written under a temporary name and moved into place last, so
-          # that the guard only stops this unit from running again once both
-          # steps have succeeded.
-          systemd.services.age-host-identity = {
-            description = "Generate the TPM-sealed post-quantum age host identity";
-            wantedBy = [ "multi-user.target" ];
-            wants = [ "tpm2.target" ];
-            after = [ "tpm2.target" ];
-            unitConfig = {
-              ConditionPathExists = "!${credPath}";
-              RequiresMountsFor = "/etc";
-            };
-            path = [ pkgs.age ];
-            serviceConfig = {
-              Type = "oneshot";
-              RemainAfterExit = true;
-              UMask = "0077";
-            };
-            script = ''
-              set -o pipefail
-              CRED_PATH=${escapeShellArg credPath}
-              PUB_PATH=${escapeShellArg pqPubPath}
-              install -d -m 0700 /etc/age ${escapeShellArg credstoreDir}
-              rm -f "$CRED_PATH.tmp" "$PUB_PATH.tmp"
-              age-keygen -pq \
-                | systemd-creds encrypt --name=${credName} --with-key=tpm2 \
-                    --tpm2-pcrs=${escapeShellArg pcrs} - "$CRED_PATH.tmp"
-              systemd-creds decrypt --name=${credName} "$CRED_PATH.tmp" - \
-                | age-keygen -y -o "$PUB_PATH.tmp"
-              chmod 0644 "$PUB_PATH.tmp"
-              mv "$PUB_PATH.tmp" "$PUB_PATH"
-              mv "$CRED_PATH.tmp" "$CRED_PATH"
-              echo "generated a new post-quantum age identity, sealed to the TPM with PCRs [${pcrs}], at $CRED_PATH"
-              echo "its recipient (also written to $PUB_PATH) is:"
-              cat "$PUB_PATH"
             '';
           };
         }
