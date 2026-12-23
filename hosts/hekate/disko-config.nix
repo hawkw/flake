@@ -38,7 +38,10 @@ in
           partitions = {
             ESP = {
               label = "EFI";
-              size = "1G";
+              # lanzaboote stores a full signed UKI (kernel + initrd) per
+              # generation; with `configurationLimit = 8` and this host's large
+              # ZFS + clevis initrd, 4G leaves comfortable headroom.
+              size = "4G";
               type = "EF00";
               content = {
                 type = "filesystem";

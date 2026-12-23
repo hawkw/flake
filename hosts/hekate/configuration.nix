@@ -1,4 +1,4 @@
-{ config, pkgs, ... }:
+{ config, pkgs, lib, ... }:
 
 {
 
@@ -105,37 +105,83 @@
 
 
   #### Boot configuration ####
-  boot = {
-    loader = {
-      # Use the systemd-boot EFI boot loader.
-      systemd-boot = {
-        enable = true;
-        configurationLimit = 16;
+  boot =
+    let
+      zfsCryptDataset = "hekate-rpool/crypt";
+    in
+    {
+      loader = {
+        # Lanzaboote currently replaces the systemd-boot module.
+        # This setting is usually set to true in configuration.nix
+        # generated at installation time. So we force it to false
+        # for now.
+        systemd-boot.enable = lib.mkForce false;
+        efi = {
+          canTouchEfiVariables = true;
+          efiSysMountPoint = "/boot";
+        };
       };
-      efi.canTouchEfiVariables = true;
-    };
 
-    initrd.supportedFilesystems = [ "zfs" ];
-    zfs.requestEncryptionCredentials = [ "hekate-rpool/crypt" ];
-    # Force-import the root pool at boot (`zpool import -f`). This is fine to do
-    # for the root zpool, as it is not shared over the network.
-    zfs.forceImportRoot = false;
+      # Secure Boot via lanzaboote
+      lanzaboote = {
+        enable = true;
+        pkiBundle = "/var/lib/sbctl";
+        configurationLimit = 8;
+        # Automatically provision the Secure Boot keys on first boot.
+        autoGenerateKeys.enable = true;
+        autoEnrollKeys = {
+          enable = true;
+          # Microsoft keys are included to ensure signed option ROMs are not
+          # locked out.
+          includeMicrosoftKeys = true;
+        };
+      };
 
-    kernelModules = [ "bnxt_en" "e1000e" "alx" "r8169" "igb" "cdc_ether" "r8152" ];
-    # TODO(eliza): this could be a static IP so that we don't depend on DHCP
-    # working to boot...
-    kernelParams = [
-      "ip=dhcp"
-    ];
-    initrd.systemd = {
-      # Allow a root rescue shell in the initrd emergency target. Without this,
-      # a failed pool import (or any stage-1 failure) drops to emergency mode
-      # with root locked, which strands a headless box. This is reachable only
-      # *before* the pool is unlocked, so it exposes no decrypted data. It's
-      # just for debugging, and manually unlocking the pool if necessary.
-      emergencyAccess = true;
+      # Initrd zfs unlocking and such.
+      initrd.supportedFilesystems = [ "zfs" ];
+      # Unattended unlock of the root pool's encryption root from the TPM via
+      # clevis. The JWE seals the ZFS passphrase against this machine's TPM,
+      # so it is only decryptable on this host, which makes it safe to commit.
+      # If the TPM ever refuses, ZFS falls back to prompting for the
+      # passphrase, so that the root FS can still be unlocked manually.
+      initrd.clevis = lib.mkIf (builtins.pathExists ./hekate-rpool-crypt.jwe) {
+        enable = true;
+        devices."${zfsCryptDataset}".secretFile = ./hekate-rpool-crypt.jwe;
+      };
+      initrd.systemd = {
+        # Enable a root rescue shell in the initrd emergency target, so that a
+        # failed zpool input can be manually debugged or unlocked. This shell is
+        # reached before unlocking the root zpool, so it doesn't directly expose
+        # encrypted data, but it does have TPM access, so it could `clevis
+        # decrypt` the JWE to unlock the root zpool. Therefore, we set a hashed
+        # root password for the emergency shell.
+        emergencyAccess = "$y$jFT$zDPYiCS1RQ0/wiQAEoGJY/$0379RG.wCLcTfW3ZHDtx6wtyhOc90xAtyM4Z4dIAfj7";
+        # `clevis-decrypt-tpm2` will run `tpm2_startauthsession` and
+        # `tpm2_policypcr` in order to unseal a JWE that's bound to one or more TPM
+        # PCRs. The NixOS clevis module doesn't include these by default
+        # (NixOS/nixpkgs#597540).
+        storePaths = [
+          "${pkgs.tpm2-tools}/bin/tpm2_startauthsession"
+          "${pkgs.tpm2-tools}/bin/tpm2_policypcr"
+        ];
+      };
+      # Request ZFS encryption credentials for the root pool's encryption root
+      # at boot. This is satisfied by the unattended Clevis unlocking above,
+      # but ensures that if that fails, we can fall back to manual passphrase
+      # unlock.
+      zfs.requestEncryptionCredentials = [ zfsCryptDataset ];
+      # Force-import the root pool at boot (`zpool import -f`). This is fine to do
+      # for the root zpool, as it is not shared over the network.
+      zfs.forceImportRoot = false;
+      initrd.kernelModules = [ "xhci_pci" "usbhid" ];
+
+      kernelModules = [ "bnxt_en" "e1000e" "alx" "r8169" "igb" "cdc_ether" "r8152" ];
+      # TODO(eliza): this could be a static IP so that we don't depend on DHCP
+      # working to boot...
+      kernelParams = [
+        "ip=dhcp"
+      ];
     };
-  };
 
   # This is a desktop machine. Use the high-performance frequency profile rather
   # than the low-power one.
@@ -198,6 +244,7 @@
   environment.systemPackages = with pkgs; [
     fwupd
     lsscsi
+    sbctl
   ];
 
   # fwupd: firmware update
