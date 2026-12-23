@@ -4,7 +4,7 @@
 
   imports = [ ./hardware-configuration.nix ./disko-config.nix ];
 
-  age.rekey.hostPubkey = "age1tpm1qtkumjnaswjrhznsvnqz66y3z2atl88tr3ss5hxvcg3heqpsaejakyhvj35";
+  age.rekey.hostPubkey = builtins.readFile ./age-host-identity-pq.pub;
 
   profiles = {
     age = {
