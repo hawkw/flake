@@ -11,7 +11,6 @@
       enable = true;
       hostIdentity = {
         kind = "pq-file";
-        legacyTpm.keep = true;
       };
     };
     docs.enable = true;
